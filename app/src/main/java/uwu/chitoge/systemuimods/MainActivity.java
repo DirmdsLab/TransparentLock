@@ -1,4 +1,4 @@
-package id.asdadasd.transparentlock;
+package uwu.chitoge.systemuimods;
 
 import android.app.Activity;
 import android.graphics.Color;

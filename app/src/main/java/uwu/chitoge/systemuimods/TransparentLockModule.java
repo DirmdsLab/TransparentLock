@@ -1,9 +1,10 @@
-package id.asdadasd.transparentlock;
+package uwu.chitoge.systemuimods;
 
 import android.os.Binder;
 import android.os.Process;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewGroup;
 
 import io.github.libxposed.api.XposedInterface.ExceptionMode;
 import io.github.libxposed.api.XposedModule;
@@ -20,18 +21,27 @@ public final class TransparentLockModule extends XposedModule {
     private static final String PHONE_WINDOW_MANAGER = "com.android.server.policy.PhoneWindowManager";
     private static final String POWER_MANAGER_BINDER = "com.android.server.power.PowerManagerService$BinderService";
     private static final String SCRIM_CONTROLLER = "com.android.systemui.statusbar.phone.ScrimController";
+    private static final String SCRIM_VIEW = "com.android.systemui.scrim.ScrimView";
+    private static final String STATUS_BAR_STATE_CONTROLLER =
+            "com.android.systemui.statusbar.StatusBarStateControllerImpl";
+    private static final String KEYGUARD_STATE_CONTROLLER =
+            "com.android.systemui.statusbar.policy.KeyguardStateControllerImpl";
+    private static final String BLUR_UTILS = "com.android.systemui.statusbar.BlurUtils";
 
     @Override
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
-        Log.i(TAG, "Loaded in process=" + param.getProcessName()
+        Log.i(TAG, "MODULE_LOADED process=" + param.getProcessName()
                 + " framework=" + getFrameworkName()
-                + " frameworkVersion=" + getFrameworkVersion());
+                + " frameworkVersion=" + getFrameworkVersion()
+                + " " + DeviceGuard.diagnosticSummary());
     }
 
     @Override
     public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
+        Log.i(TAG, "SYSTEM_SERVER_STARTING " + DeviceGuard.diagnosticSummary());
         if (!DeviceGuard.isSupported()) {
-            Log.w(TAG, "Device guard rejected system_server; hooks not installed.");
+            Log.w(TAG, "Device guard rejected system_server; hooks not installed. "
+                    + DeviceGuard.diagnosticSummary());
             return;
         }
         RuntimeContext.set(findSystemContext());
@@ -47,14 +57,17 @@ public final class TransparentLockModule extends XposedModule {
             return;
         }
         if (!SYSTEM_UI.equals(param.getPackageName())) return;
+        Log.i(TAG, "SYSTEMUI_PACKAGE_LOADED " + DeviceGuard.diagnosticSummary());
         if (!DeviceGuard.isSupported()) {
-            Log.w(TAG, "Device guard rejected SystemUI; hooks not installed.");
+            Log.w(TAG, "Device guard rejected SystemUI; hooks not installed. "
+                    + DeviceGuard.diagnosticSummary());
             return;
         }
         installSystemUiHooks(param.getDefaultClassLoader());
     }
 
     private void installSystemServerHooks(ClassLoader loader) {
+        Log.i(TAG, "SYSTEM_SERVER_HOOKS_INSTALL_BEGIN");
         try {
             Class<?> keyguard = Class.forName(KEYGUARD_CONTROLLER, false, loader);
             installActivityVisibilityHook(keyguard);
@@ -76,6 +89,7 @@ public final class TransparentLockModule extends XposedModule {
         } catch (Throwable error) {
             Log.w(TAG, "PowerManager BinderService query hooks unavailable", error);
         }
+        Log.i(TAG, "SYSTEM_SERVER_HOOKS_INSTALL_END");
     }
 
     private void installActivityVisibilityHook(Class<?> keyguardClass) {
@@ -214,17 +228,272 @@ public final class TransparentLockModule extends XposedModule {
                 return chain.proceed();
             });
             Log.i(TAG, "Hook installed: PowerManager BinderService.isDisplayInteractive");
+        } else {
+            Log.w(TAG, "PowerManager BinderService.isDisplayInteractive(int) not found");
+        }
+        if (interactive == null) {
+            Log.w(TAG, "PowerManager BinderService.isInteractive() not found");
         }
     }
 
     private void installSystemUiHooks(ClassLoader loader) {
+        RuntimeContext.set(findApplicationContext());
+        RuntimeConfig.initialize(RuntimeContext.get());
+
+        installSystemUiStateHooks(loader);
+        installSystemUiBlankingHooks(loader);
+        installSystemUiBlurHooks(loader);
+        installScrimViewHook(loader);
+        installLegacyScrimControllerHook(loader);
+
+        Log.i(TAG, "SystemUI hook installation sequence completed");
+    }
+
+    private void installSystemUiStateHooks(ClassLoader loader) {
         try {
-            RuntimeContext.set(findApplicationContext());
-            RuntimeConfig.initialize(RuntimeContext.get());
+            Class<?> stateController = Class.forName(STATUS_BAR_STATE_CONTROLLER, false, loader);
+            int installed = 0;
+            for (Method method : stateController.getDeclaredMethods()) {
+                if (!"setState".equals(method.getName()) || method.getParameterCount() < 1
+                        || method.getParameterTypes()[0] != int.class) continue;
+                method.setAccessible(true);
+                deoptimize(method);
+                hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object result = chain.proceed();
+                    Object value = chain.getArg(0);
+                    if (value instanceof Number) {
+                        SystemUiDecorationController.onStatusBarStateChanged(((Number) value).intValue());
+                    }
+                    return result;
+                });
+                installed++;
+            }
+            Log.i(TAG, "StatusBarStateControllerImpl.setState hooks installed=" + installed);
+        } catch (Throwable error) {
+            Log.w(TAG, "StatusBarStateControllerImpl hook unavailable", error);
+        }
+
+        try {
+            Class<?> keyguardState = Class.forName(KEYGUARD_STATE_CONTROLLER, false, loader);
+            int installed = 0;
+            for (Method method : keyguardState.getDeclaredMethods()) {
+                if (!"notifyKeyguardChanged".equals(method.getName())) continue;
+                method.setAccessible(true);
+                deoptimize(method);
+                hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object result = chain.proceed();
+                    boolean showing = Reflect.invokeBoolean(chain.getThisObject(), "isShowing", false);
+                    SystemUiDecorationController.onKeyguardShowingChanged(showing);
+                    return result;
+                });
+                installed++;
+            }
+            Log.i(TAG, "KeyguardStateControllerImpl.notifyKeyguardChanged hooks installed=" + installed);
+        } catch (Throwable error) {
+            Log.w(TAG, "KeyguardStateControllerImpl hook unavailable", error);
+        }
+    }
+
+    private void installSystemUiBlankingHooks(ClassLoader loader) {
+        int installed = 0;
+        try {
+            Method setVisibility = Reflect.findMethod(View.class, "setVisibility", int.class);
+            if (setVisibility != null) {
+                deoptimize(setVisibility);
+                hook(setVisibility).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    View view = (View) chain.getThisObject();
+                    int requested = ((Number) chain.getArg(0)).intValue();
+                    int filtered = SystemUiDecorationController.filterVisibility(view, requested);
+                    return chain.proceed(new Object[]{filtered});
+                });
+                installed++;
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "View.setVisibility blanking hook failed", error);
+        }
+
+        try {
+            Method attached = Reflect.findMethod(View.class, "onAttachedToWindow", 0);
+            if (attached != null) {
+                deoptimize(attached);
+                hook(attached).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object result = chain.proceed();
+                    SystemUiDecorationController.onViewAdded((View) chain.getThisObject());
+                    return result;
+                });
+                installed++;
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "View.onAttachedToWindow blanking hook failed", error);
+        }
+
+        try {
+            for (Method method : ViewGroup.class.getDeclaredMethods()) {
+                if (!"addView".equals(method.getName()) || method.getParameterCount() < 1
+                        || !View.class.isAssignableFrom(method.getParameterTypes()[0])) continue;
+                try {
+                    method.setAccessible(true);
+                    deoptimize(method);
+                    hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                        Object result = chain.proceed();
+                        Object child = chain.getArg(0);
+                        if (child instanceof View) SystemUiDecorationController.onViewAdded((View) child);
+                        return result;
+                    });
+                    installed++;
+                } catch (Throwable methodError) {
+                    Log.w(TAG, "Could not hook " + method.toGenericString(), methodError);
+                }
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "ViewGroup.addView blanking hooks failed", error);
+        }
+
+        try {
+            Class<?> rootBinder = Class.forName(
+                    "com.android.systemui.keyguard.ui.binder.KeyguardRootViewBinder", false, loader);
+            for (Method method : rootBinder.getDeclaredMethods()) {
+                if (!"bind".equals(method.getName()) || method.getParameterCount() < 1
+                        || !ViewGroup.class.isAssignableFrom(method.getParameterTypes()[0])) continue;
+                method.setAccessible(true);
+                deoptimize(method);
+                hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object result = chain.proceed();
+                    Object root = chain.getArg(0);
+                    if (root instanceof View) SystemUiDecorationController.scanViewTree((View) root);
+                    return result;
+                });
+                installed++;
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "KeyguardRootViewBinder hook unavailable", error);
+        }
+
+        try {
+            Class<?> layoutListener = Class.forName(
+                    "com.android.systemui.keyguard.ui.binder.KeyguardRootViewBinder$OnLayoutChange",
+                    false, loader);
+            Method layout = Reflect.findMethod(layoutListener, "onLayoutChange", 9);
+            if (layout != null) {
+                deoptimize(layout);
+                hook(layout).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object result = chain.proceed();
+                    Object root = chain.getArg(0);
+                    if (root instanceof View) SystemUiDecorationController.scanViewTree((View) root);
+                    return result;
+                });
+                installed++;
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "KeyguardRootViewBinder layout hook unavailable", error);
+        }
+
+        try {
+            Class<?> clockBinder = Class.forName(
+                    "com.android.systemui.keyguard.ui.binder.KeyguardClockViewBinder", false, loader);
+            Method addClockViews = Reflect.findMethod(clockBinder, "addClockViews", 2);
+            if (addClockViews != null) {
+                deoptimize(addClockViews);
+                hook(addClockViews).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object result = chain.proceed();
+                    Object root = chain.getArg(1);
+                    if (root instanceof View) SystemUiDecorationController.scanViewTree((View) root);
+                    return result;
+                });
+                installed++;
+            }
+            Method applyConstraints = Reflect.findMethod(clockBinder, "applyConstraints", 4);
+            if (applyConstraints != null) {
+                deoptimize(applyConstraints);
+                hook(applyConstraints).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object result = chain.proceed();
+                    Object root = chain.getArg(1);
+                    if (root instanceof View) SystemUiDecorationController.scanViewTree((View) root);
+                    return result;
+                });
+                installed++;
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "KeyguardClockViewBinder hooks unavailable", error);
+        }
+
+        try {
+            Class<?> sharedContainer = Class.forName(
+                    "com.android.systemui.statusbar.notification.stack.ui.view.SharedNotificationContainer",
+                    false, loader);
+            Method addStack = Reflect.findMethod(sharedContainer, "addNotificationStackScrollLayout", 1);
+            if (addStack != null) {
+                deoptimize(addStack);
+                hook(addStack).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object result = chain.proceed();
+                    Object child = chain.getArg(0);
+                    if (child instanceof View) SystemUiDecorationController.onViewAdded((View) child);
+                    SystemUiDecorationController.onViewAdded((View) chain.getThisObject());
+                    return result;
+                });
+                installed++;
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "SharedNotificationContainer hook unavailable", error);
+        }
+
+        Log.i(TAG, "Lockscreen blanking hooks installed=" + installed
+                + " (clock, notification stack, status row, indications, shortcuts; swipe/QS/nav kept)");
+    }
+
+    private void installSystemUiBlurHooks(ClassLoader loader) {
+        try {
+            Class<?> blurUtils = Class.forName(BLUR_UTILS, false, loader);
+            int installed = 0;
+            for (Method method : blurUtils.getDeclaredMethods()) {
+                String name = method.getName();
+                if (!("blurRadiusOfRatio".equals(name) || "blurRadiusOfRatioForAod".equals(name))
+                        || method.getParameterCount() != 1 || method.getParameterTypes()[0] != float.class) {
+                    continue;
+                }
+                method.setAccessible(true);
+                deoptimize(method);
+                hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    if (SystemUiDecorationController.shouldBlank()) return 0.0f;
+                    return chain.proceed();
+                });
+                installed++;
+            }
+            Log.i(TAG, "BlurUtils radius hooks installed=" + installed);
+        } catch (Throwable error) {
+            Log.w(TAG, "BlurUtils hook unavailable", error);
+        }
+    }
+
+    private void installScrimViewHook(ClassLoader loader) {
+        try {
+            Class<?> scrimView = Class.forName(SCRIM_VIEW, false, loader);
+            Method setViewAlpha = Reflect.findMethod(scrimView, "setViewAlpha", float.class);
+            if (setViewAlpha == null) {
+                Log.w(TAG, "ScrimView.setViewAlpha(float) not found");
+                return;
+            }
+            deoptimize(setViewAlpha);
+            hook(setViewAlpha).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                View view = (View) chain.getThisObject();
+                if (SystemUiDecorationController.shouldBlank()
+                        && SystemUiDecorationController.isBackgroundScrim(view)) {
+                    return chain.proceed(new Object[]{0.0f});
+                }
+                return chain.proceed();
+            });
+            Log.i(TAG, "Hook installed: ScrimView.setViewAlpha(background scrims only)");
+        } catch (Throwable error) {
+            Log.w(TAG, "ScrimView alpha hook unavailable", error);
+        }
+    }
+
+    private void installLegacyScrimControllerHook(ClassLoader loader) {
+        try {
             Class<?> scrimController = Class.forName(SCRIM_CONTROLLER, false, loader);
             Method updateColor = findScrimUpdateColor(scrimController);
             if (updateColor == null) {
-                Log.w(TAG, "ScrimController.updateScrimColor(View,float,int) not found");
+                Log.w(TAG, "Legacy ScrimController.updateScrimColor(View,float,int) not found; low-level ScrimView hook remains active");
                 return;
             }
 
@@ -238,16 +507,14 @@ public final class TransparentLockModule extends XposedModule {
 
             hook(updateColor).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                 Object controller = chain.getThisObject();
-                if (!RuntimeConfig.enabled() || !isIdleKeyguardScrim(controller)) {
-                    return chain.proceed();
-                }
+                if (!RuntimeConfig.enabled() || !isIdleKeyguardScrim(controller)) return chain.proceed();
                 Object[] args = chain.getArgs().toArray();
                 args[1] = 0.0f;
                 return chain.proceed(args);
             });
-            Log.i(TAG, "Hook installed: ScrimController.updateScrimColor");
+            Log.i(TAG, "Hook installed: legacy ScrimController.updateScrimColor");
         } catch (Throwable error) {
-            Log.e(TAG, "SystemUI transparent scrim hook installation failed", error);
+            Log.w(TAG, "Legacy ScrimController hook unavailable", error);
         }
     }
 

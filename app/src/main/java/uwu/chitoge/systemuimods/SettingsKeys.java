@@ -1,4 +1,4 @@
-package id.asdadasd.transparentlock;
+package uwu.chitoge.systemuimods;
 
 final class SettingsKeys {
     static final String ENABLED = "transparent_lock_enabled_v1";

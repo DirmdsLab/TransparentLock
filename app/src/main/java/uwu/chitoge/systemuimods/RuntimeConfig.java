@@ -1,4 +1,4 @@
-package id.asdadasd.transparentlock;
+package uwu.chitoge.systemuimods;
 
 import android.content.ContentResolver;
 import android.content.Context;
@@ -7,8 +7,10 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.Log;
 
 final class RuntimeConfig {
+    private static final String TAG = "TransparentLock";
     static final class State {
         final boolean enabled;
         final boolean powerTakeover;
@@ -53,9 +55,11 @@ final class RuntimeConfig {
                 resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.POWER_TAKEOVER),
                         false, observer);
                 observerRegistered = true;
+                Log.i(TAG, "Settings observer registered in " + context.getPackageName());
             } catch (Throwable error) {
                 // Keep the last readable state. A later state() call retries registration.
                 observer = null;
+                Log.e(TAG, "Settings observer registration failed", error);
             }
         }
     }
@@ -71,9 +75,19 @@ final class RuntimeConfig {
                     context.getContentResolver(), SettingsKeys.ENABLED, 0) == 1;
             boolean power = Settings.Global.getInt(
                     context.getContentResolver(), SettingsKeys.POWER_TAKEOVER, 0) == 1;
-            cached = new State(enabled, enabled && power);
-        } catch (Throwable ignored) {
+            State previous = cached;
+            State next = new State(enabled, enabled && power);
+            cached = next;
+            if (previous.enabled != next.enabled || previous.powerTakeover != next.powerTakeover) {
+                Log.i(TAG, "Config changed enabled=" + next.enabled
+                        + " powerTakeover=" + next.powerTakeover
+                        + " processContext=" + context.getPackageName());
+            }
+            if (observerRegistered) SystemUiDecorationController.onConfigChanged();
+        } catch (Throwable error) {
             cached = new State(false, false);
+            Log.e(TAG, "Could not read TransparentLock settings; using OFF", error);
+            if (observerRegistered) SystemUiDecorationController.onConfigChanged();
         }
     }
 

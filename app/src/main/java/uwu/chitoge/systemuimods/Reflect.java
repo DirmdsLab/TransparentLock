@@ -1,4 +1,4 @@
-package id.asdadasd.transparentlock;
+package uwu.chitoge.systemuimods;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;

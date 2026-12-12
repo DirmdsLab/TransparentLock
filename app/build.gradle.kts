@@ -11,16 +11,16 @@ val signingProperties = Properties().apply {
 val hasReleaseSigning = signingFile.isFile
 
 android {
-    namespace = "id.asdadasd.transparentlock"
+    namespace = "uwu.chitoge.systemuimods"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "id.asdadasd.transparentlock"
+        applicationId = "uwu.chitoge.systemuimods"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 3
+        versionName = "0.2.1"
     }
 
     compileOptions {
@@ -41,7 +41,6 @@ android {
 
     buildTypes {
         getByName("debug") {
-            applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
         getByName("release") {
