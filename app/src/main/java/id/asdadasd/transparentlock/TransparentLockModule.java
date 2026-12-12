@@ -1,0 +1,316 @@
+package id.asdadasd.transparentlock;
+
+import android.os.Binder;
+import android.os.Process;
+import android.util.Log;
+import android.view.View;
+
+import io.github.libxposed.api.XposedInterface.ExceptionMode;
+import io.github.libxposed.api.XposedModule;
+import io.github.libxposed.api.XposedModuleInterface;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.List;
+
+public final class TransparentLockModule extends XposedModule {
+    private static final String TAG = "TransparentLock";
+    private static final String SYSTEM_UI = "com.android.systemui";
+    private static final String KEYGUARD_CONTROLLER = "com.android.server.wm.KeyguardController";
+    private static final String PHONE_WINDOW_MANAGER = "com.android.server.policy.PhoneWindowManager";
+    private static final String POWER_MANAGER_BINDER = "com.android.server.power.PowerManagerService$BinderService";
+    private static final String SCRIM_CONTROLLER = "com.android.systemui.statusbar.phone.ScrimController";
+
+    @Override
+    public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
+        Log.i(TAG, "Loaded in process=" + param.getProcessName()
+                + " framework=" + getFrameworkName()
+                + " frameworkVersion=" + getFrameworkVersion());
+    }
+
+    @Override
+    public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
+        if (!DeviceGuard.isSupported()) {
+            Log.w(TAG, "Device guard rejected system_server; hooks not installed.");
+            return;
+        }
+        RuntimeContext.set(findSystemContext());
+        RuntimeConfig.initialize(RuntimeContext.get());
+        installSystemServerHooks(param.getClassLoader());
+    }
+
+    @Override
+    public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
+        if ("com.android.providers.settings".equals(param.getPackageName())) {
+            RuntimeConfig.initialize(RuntimeContext.get());
+            RuntimeConfig.refreshNow();
+            return;
+        }
+        if (!SYSTEM_UI.equals(param.getPackageName())) return;
+        if (!DeviceGuard.isSupported()) {
+            Log.w(TAG, "Device guard rejected SystemUI; hooks not installed.");
+            return;
+        }
+        installSystemUiHooks(param.getDefaultClassLoader());
+    }
+
+    private void installSystemServerHooks(ClassLoader loader) {
+        try {
+            Class<?> keyguard = Class.forName(KEYGUARD_CONTROLLER, false, loader);
+            installActivityVisibilityHook(keyguard);
+            installSleepTokenHook(keyguard);
+        } catch (Throwable error) {
+            Log.e(TAG, "KeyguardController hook installation failed", error);
+        }
+
+        try {
+            Class<?> policy = Class.forName(PHONE_WINDOW_MANAGER, false, loader);
+            installPowerButtonHook(policy);
+        } catch (Throwable error) {
+            Log.e(TAG, "PhoneWindowManager hook installation failed", error);
+        }
+
+        try {
+            Class<?> binderService = Class.forName(POWER_MANAGER_BINDER, false, loader);
+            installInteractiveQueryHooks(binderService);
+        } catch (Throwable error) {
+            Log.w(TAG, "PowerManager BinderService query hooks unavailable", error);
+        }
+    }
+
+    private void installActivityVisibilityHook(Class<?> keyguardClass) {
+        Method method = Reflect.findMethod(keyguardClass, "checkKeyguardVisibility", 1);
+        if (method == null) {
+            Log.w(TAG, "checkKeyguardVisibility(ActivityRecord) not found");
+            return;
+        }
+        deoptimize(method);
+        hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            if (!RuntimeConfig.enabled()) return chain.proceed();
+            Object controller = chain.getThisObject();
+            Object activityRecord = chain.getArg(0);
+            int displayId = 0;
+            try {
+                Object id = Reflect.invoke(activityRecord, "getDisplayId", new Class<?>[0]);
+                if (id instanceof Number) displayId = ((Number) id).intValue();
+            } catch (Throwable ignored) {}
+
+            boolean showing = Reflect.invokeBoolean(controller, "isKeyguardShowing", false, displayId);
+            if (showing) return true;
+            return chain.proceed();
+        });
+        Log.i(TAG, "Hook installed: KeyguardController.checkKeyguardVisibility");
+    }
+
+    private void installSleepTokenHook(Class<?> keyguardClass) {
+        int installed = 0;
+        for (Method method : keyguardClass.getDeclaredMethods()) {
+            if (!"updateKeyguardSleepToken".equals(method.getName())
+                    || method.getParameterCount() != 1) continue;
+            try {
+                method.setAccessible(true);
+                deoptimize(method);
+                hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    if (!RuntimeConfig.enabled()) return chain.proceed();
+                    Object display = chain.getArg(0);
+                    int displayId = Reflect.getIntField(display, "mDisplayId", -1);
+                    if (displayId != 0) return chain.proceed();
+
+                    Object controller = chain.getThisObject();
+                    boolean aodShowing = Reflect.invokeBoolean(controller, "isAodShowing", true, displayId);
+                    if (aodShowing) return chain.proceed();
+
+                    try {
+                        Reflect.invoke(display, "removeSleepToken",
+                                new Class<?>[] { String.class }, "keyguard");
+                        return null;
+                    } catch (Throwable error) {
+                        Log.w(TAG, "Could not remove default-display Keyguard sleep token; preserving original behavior", error);
+                        return chain.proceed();
+                    }
+                });
+                installed++;
+            } catch (Throwable error) {
+                Log.w(TAG, "Could not hook updateKeyguardSleepToken overload", error);
+            }
+        }
+        Log.i(TAG, "Keyguard sleep-token hooks installed=" + installed);
+    }
+
+    private void installPowerButtonHook(Class<?> policyClass) {
+        Method method = Reflect.findMethod(policyClass, "powerPress", 3);
+        if (method == null) {
+            Log.w(TAG, "PhoneWindowManager.powerPress(long,int,int) not found");
+            return;
+        }
+        deoptimize(method);
+        hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            if (!RuntimeConfig.powerTakeover()) return chain.proceed();
+            Object countValue = chain.getArg(1);
+            int count = countValue instanceof Number ? ((Number) countValue).intValue() : -1;
+            if (count != 1) return chain.proceed();
+
+            Object policy = chain.getThisObject();
+            Object displayPolicy = Reflect.getField(policy, "mDefaultDisplayPolicy");
+            boolean awake = Reflect.invokeBoolean(displayPolicy, "isAwake", false);
+            if (!awake) return chain.proceed();
+
+            Object keyguardDelegate = Reflect.getField(policy, "mKeyguardDelegate");
+            boolean keyguardShowing = Reflect.invokeBoolean(keyguardDelegate, "isShowing", false);
+            long eventTime = ((Number) chain.getArg(0)).longValue();
+
+            if (keyguardShowing) {
+                try {
+                    Method sleep = Reflect.findMethod(policy.getClass(), "sleepDefaultDisplayFromPowerButton", 2);
+                    if (sleep != null) {
+                        sleep.setAccessible(true);
+                        sleep.invoke(policy, eventTime, 0);
+                    } else {
+                        Object powerManager = Reflect.getField(policy, "mPowerManager");
+                        Reflect.invoke(powerManager, "goToSleep",
+                                new Class<?>[] { long.class, int.class, int.class }, eventTime, 4, 0);
+                    }
+                    Log.i(TAG, "Power takeover: short press while locked requested display sleep");
+                    return null;
+                } catch (Throwable error) {
+                    Log.e(TAG, "Power takeover could not request display sleep; using normal Power behavior", error);
+                    return chain.proceed();
+                }
+            }
+
+            Method lockNow = Reflect.findMethod(policy.getClass(), "lockNow", 1);
+            if (lockNow == null) return chain.proceed();
+            try {
+                lockNow.setAccessible(true);
+                lockNow.invoke(policy, new Object[] { null });
+                Log.i(TAG, "Power takeover: first short press requested Keyguard without sleeping display");
+                return null;
+            } catch (Throwable error) {
+                Log.e(TAG, "Power takeover could not call PhoneWindowManager.lockNow; using normal Power behavior", error);
+                return chain.proceed();
+            }
+        });
+        Log.i(TAG, "Hook installed: PhoneWindowManager.powerPress");
+    }
+
+    private void installInteractiveQueryHooks(Class<?> binderServiceClass) {
+        Method interactive = Reflect.findMethod(binderServiceClass, "isInteractive", 0);
+        if (interactive != null) {
+            deoptimize(interactive);
+            hook(interactive).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                if (RuntimeConfig.enabled() && isApplicationUid(Binder.getCallingUid())) return true;
+                return chain.proceed();
+            });
+            Log.i(TAG, "Hook installed: PowerManager BinderService.isInteractive");
+        }
+
+        Method displayInteractive = Reflect.findMethod(binderServiceClass, "isDisplayInteractive", 1);
+        if (displayInteractive != null) {
+            deoptimize(displayInteractive);
+            hook(displayInteractive).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                int displayId = ((Number) chain.getArg(0)).intValue();
+                if (displayId == 0 && RuntimeConfig.enabled()
+                        && isApplicationUid(Binder.getCallingUid())) return true;
+                return chain.proceed();
+            });
+            Log.i(TAG, "Hook installed: PowerManager BinderService.isDisplayInteractive");
+        }
+    }
+
+    private void installSystemUiHooks(ClassLoader loader) {
+        try {
+            RuntimeContext.set(findApplicationContext());
+            RuntimeConfig.initialize(RuntimeContext.get());
+            Class<?> scrimController = Class.forName(SCRIM_CONTROLLER, false, loader);
+            Method updateColor = findScrimUpdateColor(scrimController);
+            if (updateColor == null) {
+                Log.w(TAG, "ScrimController.updateScrimColor(View,float,int) not found");
+                return;
+            }
+
+            deoptimize(updateColor);
+            deoptimizeAllNamed(scrimController, "updateScrims");
+            deoptimizeAllNamed(scrimController, "setScrimAlpha");
+            deoptimizeAllNamed(scrimController, "setOrAdaptCurrentAnimation");
+            deoptimizeAllNamed(scrimController, "startScrimAnimation");
+            deoptimizeAllNamed(scrimController, "updateScrim");
+            deoptimizeAllNamed(scrimController, "applyAndDispatchState");
+
+            hook(updateColor).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object controller = chain.getThisObject();
+                if (!RuntimeConfig.enabled() || !isIdleKeyguardScrim(controller)) {
+                    return chain.proceed();
+                }
+                Object[] args = chain.getArgs().toArray();
+                args[1] = 0.0f;
+                return chain.proceed(args);
+            });
+            Log.i(TAG, "Hook installed: ScrimController.updateScrimColor");
+        } catch (Throwable error) {
+            Log.e(TAG, "SystemUI transparent scrim hook installation failed", error);
+        }
+    }
+
+    private Method findScrimUpdateColor(Class<?> type) {
+        for (Method method : type.getDeclaredMethods()) {
+            if (!"updateScrimColor".equals(method.getName()) || method.getParameterCount() != 3) continue;
+            Class<?>[] types = method.getParameterTypes();
+            if (View.class.isAssignableFrom(types[0])
+                    && (types[1] == float.class || types[1] == Float.class)
+                    && (types[2] == int.class || types[2] == Integer.class)) {
+                try { method.setAccessible(true); } catch (Throwable ignored) {}
+                return method;
+            }
+        }
+        return null;
+    }
+
+    private boolean isIdleKeyguardScrim(Object controller) {
+        Object state = Reflect.getField(controller, "mState");
+        if (state == null || !"KEYGUARD".equals(String.valueOf(state))) return false;
+        float hiddenFraction = Reflect.getFloatField(controller, "mBouncerHiddenFraction", Float.NaN);
+        return !Float.isNaN(hiddenFraction) && hiddenFraction >= 0.999f;
+    }
+
+    private void deoptimizeAllNamed(Class<?> type, String name) {
+        for (Method method : type.getDeclaredMethods()) {
+            if (!name.equals(method.getName())) continue;
+            try { deoptimize(method); } catch (Throwable ignored) {}
+        }
+    }
+
+    private boolean isApplicationUid(int uid) {
+        return uid >= Process.FIRST_APPLICATION_UID;
+    }
+
+    private android.content.Context findSystemContext() {
+        try {
+            Class<?> activityThread = Class.forName("android.app.ActivityThread");
+            Method current = activityThread.getDeclaredMethod("currentActivityThread");
+            current.setAccessible(true);
+            Object thread = current.invoke(null);
+            if (thread != null) {
+                Method getSystemContext = activityThread.getDeclaredMethod("getSystemContext");
+                getSystemContext.setAccessible(true);
+                Object context = getSystemContext.invoke(thread);
+                if (context instanceof android.content.Context) return (android.content.Context) context;
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "System context not available yet", error);
+        }
+        return null;
+    }
+
+    private android.content.Context findApplicationContext() {
+        try {
+            Class<?> activityThread = Class.forName("android.app.ActivityThread");
+            Method currentApplication = activityThread.getDeclaredMethod("currentApplication");
+            currentApplication.setAccessible(true);
+            Object application = currentApplication.invoke(null);
+            if (application instanceof android.content.Context) return (android.content.Context) application;
+        } catch (Throwable error) {
+            Log.w(TAG, "SystemUI application context not available yet", error);
+        }
+        return null;
+    }
+}
