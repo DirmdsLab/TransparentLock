@@ -24,12 +24,17 @@ final class RootShell {
         final boolean root;
         final boolean enabled;
         final boolean powerTakeover;
+        final boolean disableLockscreenTimeout;
+        final boolean disableLockscreenAutoDim;
         final String error;
 
-        SettingsSnapshot(boolean root, boolean enabled, boolean powerTakeover, String error) {
+        SettingsSnapshot(boolean root, boolean enabled, boolean powerTakeover,
+                boolean disableLockscreenTimeout, boolean disableLockscreenAutoDim, String error) {
             this.root = root;
             this.enabled = enabled;
             this.powerTakeover = powerTakeover;
+            this.disableLockscreenTimeout = disableLockscreenTimeout;
+            this.disableLockscreenAutoDim = disableLockscreenAutoDim;
             this.error = error == null ? "" : error;
         }
     }
@@ -37,36 +42,52 @@ final class RootShell {
     static SettingsSnapshot readSettings() {
         String command = "echo __TL_UID__; id -u; "
                 + "echo __TL_ENABLED__; settings get global " + SettingsKeys.ENABLED + "; "
-                + "echo __TL_POWER__; settings get global " + SettingsKeys.POWER_TAKEOVER;
+                + "echo __TL_POWER__; settings get global " + SettingsKeys.POWER_TAKEOVER + "; "
+                + "echo __TL_TIMEOUT__; settings get global " + SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT + "; "
+                + "echo __TL_AUTODIM__; settings get global " + SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM;
         Result result = run(command);
         if (!result.isSuccess()) {
-            return new SettingsSnapshot(false, false, false,
+            return new SettingsSnapshot(false, false, false, true, true,
                     result.output.isEmpty() ? "Root command failed (exit " + result.exitCode + ")" : result.output.trim());
         }
 
         String uid = null;
         String enabled = null;
         String power = null;
+        String timeout = null;
+        String autoDim = null;
         String section = "";
         for (String raw : result.output.split("\\r?\\n")) {
             String line = raw.trim();
             if ("__TL_UID__".equals(line)) { section = "uid"; continue; }
             if ("__TL_ENABLED__".equals(line)) { section = "enabled"; continue; }
             if ("__TL_POWER__".equals(line)) { section = "power"; continue; }
+            if ("__TL_TIMEOUT__".equals(line)) { section = "timeout"; continue; }
+            if ("__TL_AUTODIM__".equals(line)) { section = "autoDim"; continue; }
             if (line.isEmpty()) continue;
             if ("uid".equals(section) && uid == null) uid = line;
             else if ("enabled".equals(section) && enabled == null) enabled = line;
             else if ("power".equals(section) && power == null) power = line;
+            else if ("timeout".equals(section) && timeout == null) timeout = line;
+            else if ("autoDim".equals(section) && autoDim == null) autoDim = line;
         }
 
         if (!"0".equals(uid)) {
-            return new SettingsSnapshot(false, false, false, "Root access was not granted by su.");
+            return new SettingsSnapshot(false, false, false, true, true,
+                    "Root access was not granted by su.");
         }
-        return new SettingsSnapshot(true, "1".equals(enabled), "1".equals(power), "");
+        // New lockscreen options default to enabled on an upgraded installation.
+        boolean timeoutEnabled = timeout == null || "null".equalsIgnoreCase(timeout) || "1".equals(timeout);
+        boolean autoDimEnabled = autoDim == null || "null".equalsIgnoreCase(autoDim) || "1".equals(autoDim);
+        return new SettingsSnapshot(true, "1".equals(enabled), "1".equals(power),
+                timeoutEnabled, autoDimEnabled, "");
     }
 
     static Result writeBoolean(String key, boolean value) {
-        if (!SettingsKeys.ENABLED.equals(key) && !SettingsKeys.POWER_TAKEOVER.equals(key)) {
+        if (!SettingsKeys.ENABLED.equals(key)
+                && !SettingsKeys.POWER_TAKEOVER.equals(key)
+                && !SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT.equals(key)
+                && !SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM.equals(key)) {
             return new Result(2, "Refusing unknown settings key.");
         }
         String command = "settings put global " + key + " " + (value ? "1" : "0")

@@ -11,17 +11,24 @@ import android.util.Log;
 
 final class RuntimeConfig {
     private static final String TAG = "TransparentLock";
+
     static final class State {
         final boolean enabled;
         final boolean powerTakeover;
+        final boolean disableLockscreenTimeout;
+        final boolean disableLockscreenAutoDim;
 
-        State(boolean enabled, boolean powerTakeover) {
+        State(boolean enabled, boolean powerTakeover,
+                boolean disableLockscreenTimeout, boolean disableLockscreenAutoDim) {
             this.enabled = enabled;
             this.powerTakeover = powerTakeover;
+            this.disableLockscreenTimeout = disableLockscreenTimeout;
+            this.disableLockscreenAutoDim = disableLockscreenAutoDim;
         }
     }
 
-    private static volatile State cached = new State(false, false);
+    // The two lockscreen-preservation settings default to ON for an existing install.
+    private static volatile State cached = new State(false, false, true, true);
     private static volatile boolean observerRegistered;
     private static ContentObserver observer;
 
@@ -54,10 +61,13 @@ final class RuntimeConfig {
                         false, observer);
                 resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.POWER_TAKEOVER),
                         false, observer);
+                resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT),
+                        false, observer);
+                resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM),
+                        false, observer);
                 observerRegistered = true;
                 Log.i(TAG, "Settings observer registered in " + context.getPackageName());
             } catch (Throwable error) {
-                // Keep the last readable state. A later state() call retries registration.
                 observer = null;
                 Log.e(TAG, "Settings observer registration failed", error);
             }
@@ -71,23 +81,34 @@ final class RuntimeConfig {
 
     private static void refresh(Context context) {
         try {
-            boolean enabled = Settings.Global.getInt(
-                    context.getContentResolver(), SettingsKeys.ENABLED, 0) == 1;
-            boolean power = Settings.Global.getInt(
-                    context.getContentResolver(), SettingsKeys.POWER_TAKEOVER, 0) == 1;
+            ContentResolver resolver = context.getContentResolver();
+            boolean enabled = Settings.Global.getInt(resolver, SettingsKeys.ENABLED, 0) == 1;
+            boolean power = Settings.Global.getInt(resolver, SettingsKeys.POWER_TAKEOVER, 0) == 1;
+            boolean disableTimeout = Settings.Global.getInt(
+                    resolver, SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT, 1) == 1;
+            boolean disableAutoDim = Settings.Global.getInt(
+                    resolver, SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM, 1) == 1;
+
             State previous = cached;
-            State next = new State(enabled, enabled && power);
+            State next = new State(enabled, enabled && power, disableTimeout, disableAutoDim);
             cached = next;
-            if (previous.enabled != next.enabled || previous.powerTakeover != next.powerTakeover) {
+            if (previous.enabled != next.enabled
+                    || previous.powerTakeover != next.powerTakeover
+                    || previous.disableLockscreenTimeout != next.disableLockscreenTimeout
+                    || previous.disableLockscreenAutoDim != next.disableLockscreenAutoDim) {
                 Log.i(TAG, "Config changed enabled=" + next.enabled
                         + " powerTakeover=" + next.powerTakeover
+                        + " disableLockscreenTimeout=" + next.disableLockscreenTimeout
+                        + " disableLockscreenAutoDim=" + next.disableLockscreenAutoDim
                         + " processContext=" + context.getPackageName());
             }
             if (observerRegistered) SystemUiDecorationController.onConfigChanged();
+            PowerContinuityController.onConfigChanged();
         } catch (Throwable error) {
-            cached = new State(false, false);
+            cached = new State(false, false, true, true);
             Log.e(TAG, "Could not read TransparentLock settings; using OFF", error);
             if (observerRegistered) SystemUiDecorationController.onConfigChanged();
+            PowerContinuityController.onConfigChanged();
         }
     }
 
@@ -96,13 +117,10 @@ final class RuntimeConfig {
         return cached;
     }
 
-    static boolean enabled() {
-        return state().enabled;
-    }
-
-    static boolean powerTakeover() {
-        return state().powerTakeover;
-    }
+    static boolean enabled() { return state().enabled; }
+    static boolean powerTakeover() { return state().powerTakeover; }
+    static boolean disableLockscreenTimeout() { return state().disableLockscreenTimeout; }
+    static boolean disableLockscreenAutoDim() { return state().disableLockscreenAutoDim; }
 
     private RuntimeConfig() {}
 }

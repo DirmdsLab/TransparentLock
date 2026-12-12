@@ -20,12 +20,16 @@ public final class MainActivity extends Activity {
 
     private Switch transparentSwitch;
     private Switch powerSwitch;
+    private Switch timeoutSwitch;
+    private Switch autoDimSwitch;
     private TextView statusText;
     private TextView rootText;
     private boolean suppressCallbacks;
     private boolean rootAvailable;
     private boolean transparentEnabled;
     private boolean powerTakeover;
+    private boolean disableLockscreenTimeout = true;
+    private boolean disableLockscreenAutoDim = true;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -66,40 +70,24 @@ public final class MainActivity extends Activity {
         LinearLayout mainCard = card();
         page.addView(mainCard, params(-1, -2));
 
-        transparentSwitch = new Switch(this);
-        transparentSwitch.setText("Transparent Lock");
-        transparentSwitch.setTextColor(Color.WHITE);
-        transparentSwitch.setTextSize(17);
-        mainCard.addView(transparentSwitch, params(-1, -2));
+        transparentSwitch = addSwitch(mainCard, "Transparent Lock", 17);
+        addDescription(mainCard,
+                "ON: keep the running app visible behind the secure Android lockscreen. OFF: use the normal Android lockscreen.", 8);
+        addDivider(mainCard, 20, 18);
 
-        TextView mainDescription = new TextView(this);
-        mainDescription.setText("ON: show the running app behind the secure Android lockscreen. OFF: use the normal Android lockscreen.");
-        mainDescription.setTextColor(Color.rgb(173, 185, 202));
-        mainDescription.setTextSize(13);
-        LinearLayout.LayoutParams descParams = params(-1, -2);
-        descParams.topMargin = dp(8);
-        mainCard.addView(mainDescription, descParams);
+        powerSwitch = addSwitch(mainCard, "Take Over Power Button", 16);
+        addDescription(mainCard,
+                "ON: first short press shows the transparent lockscreen without turning the display off. The next short press uses Android's normal screen-off path.", 8);
+        addDivider(mainCard, 20, 18);
 
-        View divider = new View(this);
-        divider.setBackgroundColor(Color.rgb(55, 66, 84));
-        LinearLayout.LayoutParams dividerParams = params(-1, dp(1));
-        dividerParams.topMargin = dp(20);
-        dividerParams.bottomMargin = dp(18);
-        mainCard.addView(divider, dividerParams);
+        timeoutSwitch = addSwitch(mainCard, "Disable Lockscreen Timeout", 16);
+        addDescription(mainCard,
+                "Keep the display awake while the transparent lockscreen is visible. The Power button can still turn the display off.", 8);
+        addDivider(mainCard, 18, 16);
 
-        powerSwitch = new Switch(this);
-        powerSwitch.setText("Take Over Power Button");
-        powerSwitch.setTextColor(Color.WHITE);
-        powerSwitch.setTextSize(16);
-        mainCard.addView(powerSwitch, params(-1, -2));
-
-        TextView powerDescription = new TextView(this);
-        powerDescription.setText("ON: first short press locks without turning the display off; the next short press while locked turns the display off. OFF: Power behaves normally.");
-        powerDescription.setTextColor(Color.rgb(173, 185, 202));
-        powerDescription.setTextSize(13);
-        LinearLayout.LayoutParams powerDescParams = params(-1, -2);
-        powerDescParams.topMargin = dp(8);
-        mainCard.addView(powerDescription, powerDescParams);
+        autoDimSwitch = addSwitch(mainCard, "Disable Lockscreen Auto-Dim", 16);
+        addDescription(mainCard,
+                "Prevent the inactivity dim phase while the transparent lockscreen is visible. This does not disable ambient-light-sensor brightness changes.", 8);
 
         LinearLayout infoCard = card();
         LinearLayout.LayoutParams infoParams = params(-1, -2);
@@ -107,14 +95,14 @@ public final class MainActivity extends Activity {
         page.addView(infoCard, infoParams);
 
         TextView infoTitle = new TextView(this);
-        infoTitle.setText("Security behavior");
+        infoTitle.setText("Security and media behavior");
         infoTitle.setTextColor(Color.WHITE);
         infoTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         infoTitle.setTextSize(15);
         infoCard.addView(infoTitle);
 
         TextView info = new TextView(this);
-        info.setText("The module does not dismiss Keyguard or replace PIN, password, or pattern authentication. Touch input remains owned by SystemUI/Keyguard. The original services.jar and SystemUI.apk are not modified.");
+        info.setText("PIN, password, and pattern authentication remain native Android Keyguard. The module does not dismiss Keyguard or forward touches to the app behind it. When the panel is off, a temporary partial CPU wake lock can help background media continuity, but Android/vendor power policy and app-specific screen-off handling can still affect playback.");
         info.setTextColor(Color.rgb(173, 185, 202));
         info.setTextSize(13);
         LinearLayout.LayoutParams infoTextParams = params(-1, -2);
@@ -141,7 +129,7 @@ public final class MainActivity extends Activity {
         statusCard.addView(statusText, statusTextParams);
 
         TextView footer = new TextView(this);
-        footer.setText("Target profile: Infinix X1101B · LineageOS GSI 23.2 / Android 16 · Vector / LibXposed API 102");
+        footer.setText("Infinix X1101B · LineageOS GSI 23.2 / Android 16 · Vector / LibXposed API 102");
         footer.setTextColor(Color.rgb(119, 133, 153));
         footer.setTextSize(11);
         footer.setGravity(Gravity.CENTER);
@@ -150,15 +138,47 @@ public final class MainActivity extends Activity {
         page.addView(footer, footerParams);
 
         transparentSwitch.setOnCheckedChangeListener((button, checked) -> {
-            if (suppressCallbacks || !rootAvailable) return;
-            saveValue(SettingsKeys.ENABLED, checked, true);
+            if (!suppressCallbacks && rootAvailable) saveValue(SettingsKeys.ENABLED, checked);
         });
         powerSwitch.setOnCheckedChangeListener((button, checked) -> {
-            if (suppressCallbacks || !rootAvailable) return;
-            saveValue(SettingsKeys.POWER_TAKEOVER, checked, false);
+            if (!suppressCallbacks && rootAvailable) saveValue(SettingsKeys.POWER_TAKEOVER, checked);
+        });
+        timeoutSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (!suppressCallbacks && rootAvailable) saveValue(SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT, checked);
+        });
+        autoDimSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (!suppressCallbacks && rootAvailable) saveValue(SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM, checked);
         });
 
         setContentView(scroll);
+    }
+
+    private Switch addSwitch(LinearLayout parent, String label, int textSize) {
+        Switch control = new Switch(this);
+        control.setText(label);
+        control.setTextColor(Color.WHITE);
+        control.setTextSize(textSize);
+        parent.addView(control, params(-1, -2));
+        return control;
+    }
+
+    private void addDescription(LinearLayout parent, String text, int topMargin) {
+        TextView description = new TextView(this);
+        description.setText(text);
+        description.setTextColor(Color.rgb(173, 185, 202));
+        description.setTextSize(13);
+        LinearLayout.LayoutParams descriptionParams = params(-1, -2);
+        descriptionParams.topMargin = dp(topMargin);
+        parent.addView(description, descriptionParams);
+    }
+
+    private void addDivider(LinearLayout parent, int topMargin, int bottomMargin) {
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.rgb(55, 66, 84));
+        LinearLayout.LayoutParams dividerParams = params(-1, dp(1));
+        dividerParams.topMargin = dp(topMargin);
+        dividerParams.bottomMargin = dp(bottomMargin);
+        parent.addView(divider, dividerParams);
     }
 
     private void loadSettings() {
@@ -179,62 +199,94 @@ public final class MainActivity extends Activity {
 
                 transparentEnabled = snapshot.enabled;
                 powerTakeover = snapshot.powerTakeover;
-                suppressCallbacks = true;
-                transparentSwitch.setChecked(transparentEnabled);
-                powerSwitch.setChecked(powerTakeover);
-                suppressCallbacks = false;
+                disableLockscreenTimeout = snapshot.disableLockscreenTimeout;
+                disableLockscreenAutoDim = snapshot.disableLockscreenAutoDim;
+                syncSwitches();
                 rootText.setText("Root: granted · settings connected");
                 updateControlState();
                 statusText.setText(transparentEnabled
-                        ? "Transparent Lock is ON. Runtime hooks read changes automatically."
+                        ? "Transparent Lock is ON. Settings are read by the runtime hooks."
                         : "Transparent Lock is OFF. Android lockscreen behavior is normal.");
             });
         });
     }
 
-    private void saveValue(String key, boolean value, boolean masterSwitch) {
+    private void saveValue(String key, boolean value) {
+        boolean previous = currentValue(key);
         setControlsEnabled(false);
         statusText.setText("Saving setting…");
         io.execute(() -> {
             RootShell.Result result = RootShell.writeBoolean(key, value);
             runOnUiThread(() -> {
                 if (!result.isSuccess()) {
-                    suppressCallbacks = true;
-                    if (masterSwitch) transparentSwitch.setChecked(transparentEnabled);
-                    else powerSwitch.setChecked(powerTakeover);
-                    suppressCallbacks = false;
+                    setLocalValue(key, previous);
+                    syncSwitches();
                     statusText.setText("Could not save setting: " + result.output.trim());
                     updateControlState();
                     return;
                 }
 
-                if (masterSwitch) transparentEnabled = value;
-                else powerTakeover = value;
+                setLocalValue(key, value);
                 updateControlState();
-                if (!transparentEnabled) {
-                    statusText.setText("Transparent Lock is OFF. Android lockscreen behavior is normal.");
-                } else if (powerTakeover) {
-                    statusText.setText("ON: first short Power press locks with display ON; second press turns display OFF.");
-                } else {
-                    statusText.setText("ON: Power turns display OFF normally; the app-preservation hooks remain active.");
-                }
+                statusText.setText(buildStatusText(key, value));
             });
         });
     }
 
-    private void updateControlState() {
+    private boolean currentValue(String key) {
+        if (SettingsKeys.ENABLED.equals(key)) return transparentEnabled;
+        if (SettingsKeys.POWER_TAKEOVER.equals(key)) return powerTakeover;
+        if (SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT.equals(key)) return disableLockscreenTimeout;
+        if (SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM.equals(key)) return disableLockscreenAutoDim;
+        return false;
+    }
+
+    private void setLocalValue(String key, boolean value) {
+        if (SettingsKeys.ENABLED.equals(key)) transparentEnabled = value;
+        else if (SettingsKeys.POWER_TAKEOVER.equals(key)) powerTakeover = value;
+        else if (SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT.equals(key)) disableLockscreenTimeout = value;
+        else if (SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM.equals(key)) disableLockscreenAutoDim = value;
+    }
+
+    private String buildStatusText(String key, boolean value) {
+        if (SettingsKeys.ENABLED.equals(key)) {
+            return value ? "Transparent Lock enabled. Runtime hooks will apply while Keyguard is showing."
+                    : "Transparent Lock disabled. Android lockscreen behavior is normal.";
+        }
+        if (SettingsKeys.POWER_TAKEOVER.equals(key)) {
+            return value ? "Power takeover ON. First press locks; second press uses native screen-off behavior."
+                    : "Power takeover OFF. The Power button uses Android's normal behavior.";
+        }
+        if (SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT.equals(key)) {
+            return value ? "Lockscreen timeout disabled while Transparent Lock is active."
+                    : "Lockscreen timeout uses the Android setting.";
+        }
+        return value ? "Lockscreen inactivity auto-dim disabled while Transparent Lock is active."
+                : "Lockscreen auto-dim uses the Android setting.";
+    }
+
+    private void syncSwitches() {
         suppressCallbacks = true;
         transparentSwitch.setChecked(transparentEnabled);
         powerSwitch.setChecked(powerTakeover);
+        timeoutSwitch.setChecked(disableLockscreenTimeout);
+        autoDimSwitch.setChecked(disableLockscreenAutoDim);
         suppressCallbacks = false;
+    }
+
+    private void updateControlState() {
+        syncSwitches();
         setControlsEnabled(rootAvailable);
-        powerSwitch.setEnabled(rootAvailable && transparentEnabled);
-        powerSwitch.setAlpha(transparentEnabled ? 1f : 0.45f);
     }
 
     private void setControlsEnabled(boolean enabled) {
         if (transparentSwitch != null) transparentSwitch.setEnabled(enabled);
         if (powerSwitch != null) powerSwitch.setEnabled(enabled && transparentEnabled);
+        if (timeoutSwitch != null) timeoutSwitch.setEnabled(enabled && transparentEnabled);
+        if (autoDimSwitch != null) autoDimSwitch.setEnabled(enabled && transparentEnabled);
+        if (powerSwitch != null) powerSwitch.setAlpha(transparentEnabled ? 1f : 0.45f);
+        if (timeoutSwitch != null) timeoutSwitch.setAlpha(transparentEnabled ? 1f : 0.45f);
+        if (autoDimSwitch != null) autoDimSwitch.setAlpha(transparentEnabled ? 1f : 0.45f);
     }
 
     private LinearLayout card() {
