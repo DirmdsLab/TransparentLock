@@ -18,9 +18,7 @@ Before 14 seconds, everything works normally.
 
 Once activated, TransparentLock makes the Android lock screen transparent. All inputs behave exactly like a normal Android lock screen, while the content underneath remains visible as if the app is still open.
 
-<p align="center">
-  <video src="docs/preview.mp4" width="100%" controls></video>
-</p>
+https://github.com/user-attachments/assets/e13e79b3-f575-4836-b504-bd7fcbd91975
 
 ## Requirements
 
