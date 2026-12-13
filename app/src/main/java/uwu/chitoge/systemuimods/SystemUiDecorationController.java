@@ -16,9 +16,9 @@ import java.util.Set;
 import java.util.WeakHashMap;
 
 /**
- * Hides Keyguard decorations and the visual children of PhoneStatusBarView.
- * The PhoneStatusBarView root itself is deliberately kept VISIBLE and keeps
- * its touch handler so a downward swipe can still open Quick Settings.
+ * Hides Keyguard decorations, status-bar visuals, and the navigation gesture pill.
+ * PhoneStatusBarView, StatusBarWindowView and NavigationBarView roots stay visible:
+ * swipe-down Quick Settings and navigation gesture input are not disabled.
  */
 final class SystemUiDecorationController {
     private static final String TAG = "TransparentLock";
@@ -162,6 +162,7 @@ final class SystemUiDecorationController {
             keyguardShowing = true;
         }
         if (previous != state) Log.i(TAG, "STATUS_BAR_STATE " + previous + " -> " + state);
+        logDecorationGate("status_bar_state");
         refreshAll();
         SystemUiKeepAlive.update("status_bar_state=" + state);
     }
@@ -169,6 +170,7 @@ final class SystemUiDecorationController {
     static void onKeyguardShowingChanged(boolean showing) {
         if (keyguardShowing != showing) Log.i(TAG, "KEYGUARD_SHOWING " + showing);
         keyguardShowing = showing;
+        logDecorationGate("keyguard_showing");
         refreshAll();
         SystemUiKeepAlive.update("keyguard_showing=" + showing);
     }
@@ -177,6 +179,19 @@ final class SystemUiDecorationController {
         int state = statusBarState;
         boolean lockedUi = state == STATE_KEYGUARD || state == STATE_SHADE_LOCKED || keyguardShowing;
         return RuntimeConfig.enabled() && lockedUi;
+    }
+
+    private static void logDecorationGate(String reason) {
+        RuntimeConfig.State config = RuntimeConfig.state();
+        int state = statusBarState;
+        boolean lockedUi = state == STATE_KEYGUARD || state == STATE_SHADE_LOCKED || keyguardShowing;
+        Log.i(TAG, "DECORATION_GATE reason=" + reason
+                + " enabled=" + config.enabled
+                + " hideStatusBarContent=" + config.hideStatusIcons
+                + " statusBarState=" + state
+                + " keyguardShowing=" + keyguardShowing
+                + " lockedUi=" + lockedUi
+                + " shouldBlank=" + (config.enabled && lockedUi));
     }
 
     static boolean isKeyguardUiShowing() {
@@ -218,6 +233,7 @@ final class SystemUiDecorationController {
                 || name.contains("keyguardbottomarea")
                 || name.contains("keyguardindicationarea")
                 || name.contains("keyguardindicationtextview")
+                || name.contains("notificationstackscrolllayout")
                 || name.contains("flexclockviewgroup")
                 || name.contains("flexclocktextview")
                 || name.contains("digitalclocktextview")
@@ -285,6 +301,54 @@ final class SystemUiDecorationController {
         return "StatusBarWindowView".equals(view.getClass().getSimpleName());
     }
 
+    private static boolean isNavigationBarRoot(View view) {
+        if (view == null) return false;
+        String simple = view.getClass().getSimpleName();
+        return "NavigationBarView".equals(simple) || "NavigationBarFrame".equals(simple);
+    }
+
+    private static View findNavigationBarRoot(View view) {
+        View current = view;
+        for (int depth = 0; current != null && depth < 32; depth++) {
+            if (isNavigationBarRoot(current)) return current;
+            ViewParent parent = current.getParent();
+            current = parent instanceof View ? (View) parent : null;
+        }
+        return null;
+    }
+
+    private static boolean isNavigationHandle(View view) {
+        if (view == null) return false;
+        String simple = view.getClass().getSimpleName();
+        String id = resourceEntryName(view);
+        return "NavigationHandle".equals(simple)
+                || (id != null && (id.equals("navigation_handle")
+                || id.equals("navigationbar_gesture_handle")));
+    }
+
+    private static boolean isKeyguardStatusBarRoot(View view) {
+        if (view == null) return false;
+        String simple = view.getClass().getSimpleName();
+        String id = resourceEntryName(view);
+        return "KeyguardStatusBarView".equals(simple)
+                || (id != null && "keyguard_header".equals(id));
+    }
+
+    private static boolean isStatusBarContentsContainer(View view) {
+        if (view == null) return false;
+        String id = resourceEntryName(view);
+        return id != null && "status_bar_contents".equals(id);
+    }
+
+    private static boolean isNotificationStack(View view) {
+        if (view == null) return false;
+        String simple = view.getClass().getSimpleName();
+        String id = resourceEntryName(view);
+        return "NotificationStackScrollLayout".equals(simple)
+                || (id != null && ("notification_stack_scroller".equals(id)
+                || "shared_notification_container".equals(id)));
+    }
+
     private static boolean isExplicitlyHiddenClass(View view) {
         if (view == null) return false;
         String name = view.getClass().getName().toLowerCase(Locale.ROOT);
@@ -295,6 +359,7 @@ final class SystemUiDecorationController {
                 || name.contains("keyguardindicationtextview")
                 || name.contains("headsupstatusbarview")
                 || name.contains("expandablenotificationrow")
+                || name.contains("notificationstackscrolllayout")
                 || name.contains("wirelesschargingview");
     }
 
@@ -334,21 +399,34 @@ final class SystemUiDecorationController {
     private static boolean shouldHideView(View view) {
         if (!shouldBlank() || view == null) return false;
 
-        // Quick Settings must remain interactive even while the lockscreen is transparent.
+        // Quick Settings has its own panel and gesture path. Never hide its descendants.
         if (isQuickSettingsDescendant(view)) return false;
 
-        // Never hide the gesture roots themselves. Their touch handlers own swipe-down.
-        if (isPhoneStatusBarRoot(view) || isStatusBarWindowRoot(view)) return false;
+        // Preserve the three gesture/touch roots. We hide only their visual children.
+        if (isPhoneStatusBarRoot(view)
+                || isStatusBarWindowRoot(view)
+                || isNavigationBarRoot(view)) return false;
 
-        // Explicit Android 16 SystemUI targets. These classes are confirmed in the
-        // supplied SystemUI.apk and include classes overriding View.setVisibility().
+        // The gesture pill is decorative; navigation gestures are handled by the
+        // navigation gesture controller, not by this view. Tie its visual hiding to
+        // the same appearance switch as the status-bar indicators.
+        if (isNavigationHandle(view) && shouldHideStatusBarContent()) return true;
+
+        // Notifications are a separate Keyguard content region, not Quick Settings.
+        if (isNotificationStack(view)) return true;
+
+        // Concrete lockscreen decorations confirmed by the uploaded SystemUI.apk.
         if (isExplicitlyHiddenClass(view)) return true;
-
-        // Hide every visual child of PhoneStatusBarView while preserving its root.
-        if (shouldHideStatusBarContent() && isStatusBarContentDescendant(view)) return true;
-
         if (isLockscreenDecoration(view)) return true;
-        return shouldHideStatusBarContent() && isStatusBarIndicator(view);
+
+        if (shouldHideStatusBarContent()) {
+            // Hide the whole visual status-bar strip and the Keyguard header.
+            // PhoneStatusBarView remains visible to keep swipe-down hit testing.
+            if (isStatusBarContentsContainer(view) || isKeyguardStatusBarRoot(view)) return true;
+            if (isStatusBarContentDescendant(view)) return true;
+            if (isStatusBarIndicator(view)) return true;
+        }
+        return false;
     }
 
     static boolean isBackgroundScrim(View view) {
@@ -382,9 +460,14 @@ final class SystemUiDecorationController {
         onViewAddedShallow(view);
 
         View phoneStatusBar = findPhoneStatusBarRoot(view);
+        View navigationBar = findNavigationBarRoot(view);
         if (phoneStatusBar != null) {
             scanViewTree(phoneStatusBar);
-        } else if (isPhoneStatusBarRoot(view) || isStatusBarWindowRoot(view)) {
+        } else if (navigationBar != null) {
+            scanViewTree(navigationBar);
+        } else if (isPhoneStatusBarRoot(view)
+                || isStatusBarWindowRoot(view)
+                || isNavigationBarRoot(view)) {
             scanViewTree(view);
         }
 
@@ -402,12 +485,16 @@ final class SystemUiDecorationController {
     static void onExplicitViewLifecycle(View view, String hookClass, String hookMethod) {
         if (view == null) return;
         onViewAdded(view);
-        boolean statusRoot = isPhoneStatusBarRoot(view) || isStatusBarWindowRoot(view);
+        boolean statusRoot = isPhoneStatusBarRoot(view)
+                || isStatusBarWindowRoot(view)
+                || isNavigationBarRoot(view);
         boolean diagnosticRoot = statusRoot
-                || view.getClass().getName().toLowerCase(Locale.ROOT).contains("keyguardstatusbarview")
+                || isKeyguardStatusBarRoot(view)
                 || view.getClass().getName().toLowerCase(Locale.ROOT).contains("flexclockviewgroup")
                 || view.getClass().getName().toLowerCase(Locale.ROOT).contains("keyguardindicationarea")
-                || view.getClass().getName().toLowerCase(Locale.ROOT).contains("headsupstatusbarview");
+                || view.getClass().getName().toLowerCase(Locale.ROOT).contains("headsupstatusbarview")
+                || isNotificationStack(view)
+                || isNavigationHandle(view);
         if (diagnosticRoot) {
             logTargetTreeOnce(view, hookClass + "." + hookMethod);
         } else if (isExplicitlyHiddenClass(view)
@@ -475,6 +562,8 @@ final class SystemUiDecorationController {
             logStatusBarRootOnce(view);
         } else if (isStatusBarWindowRoot(view)) {
             applyStatusBarRootBackground(view);
+        } else if (isNavigationBarRoot(view)) {
+            logStatusBarRootOnce(view);
         }
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
@@ -663,6 +752,8 @@ final class SystemUiDecorationController {
             knownViews = new ArrayList<>(KNOWN_VIEWS.keySet());
         }
 
+        int hiddenCount = 0;
+        int restoredCount = 0;
         for (View view : knownViews) {
             if (view == null) continue;
             try {
@@ -684,9 +775,12 @@ final class SystemUiDecorationController {
                     }
                     if (view.getVisibility() != View.INVISIBLE) {
                         setVisibilityInternally(view, View.INVISIBLE);
+                        hiddenCount++;
+                        Log.i(TAG, "DECORATION_VIEW_HIDDEN " + describe(view));
                     }
                 } else if (original != null && view.getVisibility() != original) {
                     restoreVisibility(view, original);
+                    restoredCount++;
                 }
             } catch (Throwable error) {
                 Log.w(TAG, "VIEW_REFRESH_FAILED " + describe(view), error);
@@ -698,6 +792,16 @@ final class SystemUiDecorationController {
             roots = new ArrayList<>(ORIGINAL_KEEP_SCREEN_ON.keySet());
         }
         for (View root : roots) applyKeepScreenOn(root);
+
+        RuntimeConfig.State config = RuntimeConfig.state();
+        Log.i(TAG, "DECORATION_REFRESH enabled=" + config.enabled
+                + " statusBarState=" + statusBarState
+                + " keyguardShowing=" + keyguardShowing
+                + " shouldBlank=" + shouldBlank()
+                + " hideStatusBarContent=" + config.hideStatusIcons
+                + " knownViews=" + knownViews.size()
+                + " hiddenNow=" + hiddenCount
+                + " restoredNow=" + restoredCount);
     }
 
     private static void restoreVisibility(View view, int visibility) {

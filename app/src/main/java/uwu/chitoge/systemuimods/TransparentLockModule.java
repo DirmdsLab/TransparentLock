@@ -559,13 +559,16 @@ public final class TransparentLockModule extends XposedModule {
         }
 
         Log.i(TAG, "Lockscreen blanking hooks installed=" + installed
-                + " (clock, notification stack, status row, indications, shortcuts; swipe/QS/nav kept)");
+                + " (clock, notification stack, status row, indications; QS touch root preserved)");
     }
 
     private void installExplicitSystemUiViewHooks(ClassLoader loader) {
         String[] targets = {
                 "com.android.systemui.statusbar.phone.PhoneStatusBarView",
                 "com.android.systemui.statusbar.phone.KeyguardStatusBarView",
+                "com.android.systemui.navigationbar.views.NavigationBarView",
+                "com.android.systemui.navigationbar.gestural.NavigationHandle",
+                "com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout",
                 "com.android.systemui.shared.clocks.view.FlexClockViewGroup",
                 "com.android.systemui.shared.clocks.view.FlexClockTextView",
                 "com.android.systemui.customization.clocks.view.DigitalClockTextView",

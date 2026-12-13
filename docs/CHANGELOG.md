@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.4.3
+
+- Use the device log to target the actual Android 16 view hierarchy: `KeyguardStatusBarView#keyguard_header`, `PhoneStatusBarView#status_bar_contents`, `FlexClockViewGroup`, `KeyguardIndicationArea`, and notification stack.
+- Hide `status_bar_contents` as a single visual container while keeping `PhoneStatusBarView` and `StatusBarWindowView` visible, preserving the swipe-down touch path for Quick Settings.
+- Hide the complete `KeyguardStatusBarView` header while the master feature and Hide Status & Navigation Indicators are enabled.
+- Add the confirmed `NavigationHandle` and `NavigationBarView` hooks. The Hide Status & Navigation Indicators switch hides only the gesture pill; never hide `NavigationBarView` or change navigation input handling.
+- Add direct handling for `NotificationStackScrollLayout` in addition to notification rows and heads-up status.
+- Add `DECORATION_GATE` and `DECORATION_REFRESH` logs so the active setting/state gate and number of hidden/restored views can be diagnosed.
+- Keep all visual changes conditional on Transparent Lock + Keyguard state. Turning the master switch off restores saved view visibility.
+- Preserve existing Power, media keep-alive and screen-state hooks from v0.4.2; no new PowerManagerService hooks or wake-lock code added.
+- Package remains `uwu.chitoge.systemuimods`; versionCode 9.
+
 ## v0.4.2
 
 - Hook the target SystemUI classes confirmed in the supplied Android 16 SystemUI.apk: PhoneStatusBarView, KeyguardStatusBarView, FlexClockViewGroup, HeadsUpStatusBarView, ExpandableNotificationRow, StatusBarWindowView and charging/indication views.

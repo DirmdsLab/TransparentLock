@@ -91,6 +91,12 @@ final class RuntimeConfig {
             State next = new State(enabled, enabled && power, hideIcons,
                     enabled && disableTimeout, enabled && disableAutoDim);
             cached = next;
+            Log.i(TAG, "CONFIG_SNAPSHOT enabled=" + next.enabled
+                    + " powerTakeover=" + next.powerTakeover
+                    + " hideStatusIcons=" + next.hideStatusIcons
+                    + " disableLockscreenTimeout=" + next.disableLockscreenTimeout
+                    + " disableLockscreenAutoDim=" + next.disableLockscreenAutoDim
+                    + " processContext=" + context.getPackageName());
             if (!same(previous, next)) {
                 Log.i(TAG, "CONFIG_CHANGED enabled=" + next.enabled
                         + " powerTakeover=" + next.powerTakeover

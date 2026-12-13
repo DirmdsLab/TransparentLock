@@ -97,9 +97,9 @@ public final class MainActivity extends Activity {
         TextView appearanceTitle = sectionTitle("Lockscreen appearance & display");
         appearanceCard.addView(appearanceTitle);
 
-        hideStatusIconsSwitch = addSwitch(appearanceCard, "Hide Status Bar Content");
+        hideStatusIconsSwitch = addSwitch(appearanceCard, "Hide Status & Navigation Indicators");
         addDescription(appearanceCard,
-                "Hide the complete visual status-bar contents: carrier, clock, mobile signal, Wi-Fi, battery, privacy and notification icons. The status-bar touch root remains active so swipe-down still opens Quick Settings.");
+                "Hide carrier, clock/date, signal, Wi-Fi, battery, privacy, notification icons and the navigation gesture pill. Only visuals are hidden: the status-bar swipe-down still opens Quick Settings and navigation gestures remain enabled. This applies only while Transparent Lock is active.");
         addDivider(appearanceCard, 18, 16);
 
         disableTimeoutSwitch = addSwitch(appearanceCard, "Disable Lockscreen Timeout");
@@ -120,7 +120,7 @@ public final class MainActivity extends Activity {
         infoCard.addView(infoTitle);
 
         TextView info = new TextView(this);
-        info.setText("The module does not dismiss Keyguard or replace PIN, password, or pattern authentication. Touch input remains owned by SystemUI/Keyguard. Quick Settings and navigation remain available. Original services.jar and SystemUI.apk are not modified.");
+        info.setText("The module does not dismiss Keyguard or replace PIN, password, or pattern authentication. Touch input remains owned by SystemUI/Keyguard. Quick Settings swipe-down and navigation gestures remain active; only the status-bar visuals and navigation gesture pill are hidden while Transparent Lock is active. Original services.jar and SystemUI.apk are not modified.");
         info.setTextColor(Color.rgb(173, 185, 202));
         info.setTextSize(13);
         LinearLayout.LayoutParams infoTextParams = params(-1, -2);
@@ -190,7 +190,7 @@ public final class MainActivity extends Activity {
         copyLogsButton.setOnClickListener(v -> copyDebugLogs());
 
         TextView footer = new TextView(this);
-        footer.setText("Package: uwu.chitoge.systemuimods · v0.4.2 · Vector / LibXposed API 102");
+        footer.setText("Package: uwu.chitoge.systemuimods · v0.4.3 · Vector / LibXposed API 102");
         footer.setTextColor(Color.rgb(119, 133, 153));
         footer.setTextSize(11);
         footer.setGravity(Gravity.CENTER);
