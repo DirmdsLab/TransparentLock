@@ -1,5 +1,6 @@
 package uwu.chitoge.systemuimods;
 
+import android.content.Intent;
 import android.os.Binder;
 import android.os.Process;
 import android.util.Log;
@@ -11,6 +12,7 @@ import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
 
 import java.lang.reflect.Method;
+import java.util.List;
 
 public final class TransparentLockModule extends XposedModule {
     private static final String TAG = "TransparentLock";
@@ -18,6 +20,8 @@ public final class TransparentLockModule extends XposedModule {
     private static final String KEYGUARD_CONTROLLER = "com.android.server.wm.KeyguardController";
     private static final String PHONE_WINDOW_MANAGER = "com.android.server.policy.PhoneWindowManager";
     private static final String POWER_MANAGER_BINDER = "com.android.server.power.PowerManagerService$BinderService";
+    private static final String BROADCAST_QUEUE_IMPL = "com.android.server.am.BroadcastQueueImpl";
+    private static final String WINDOW_MANAGER_SERVICE = "com.android.server.wm.WindowManagerService";
     private static final String SCRIM_CONTROLLER = "com.android.systemui.statusbar.phone.ScrimController";
     private static final String SCRIM_VIEW = "com.android.systemui.scrim.ScrimView";
     private static final String STATUS_BAR_STATE_CONTROLLER =
@@ -87,6 +91,9 @@ public final class TransparentLockModule extends XposedModule {
         } catch (Throwable error) {
             Log.w(TAG, "PowerManager BinderService query hooks unavailable", error);
         }
+
+        installKeyguardQueryMask(loader);
+        installScreenStateBroadcastMask(loader);
         Log.i(TAG, "SYSTEM_SERVER_HOOKS_INSTALL_END");
     }
 
@@ -223,9 +230,122 @@ public final class TransparentLockModule extends XposedModule {
         }
     }
 
+    /**
+     * Make ordinary applications observe the device as not currently keyguard-locked.
+     * This only masks query results; it does not dismiss Keyguard or alter credentials.
+     */
+    private void installKeyguardQueryMask(ClassLoader loader) {
+        try {
+            Class<?> wmsClass = Class.forName(WINDOW_MANAGER_SERVICE, false, loader);
+            int installed = 0;
+            for (Method method : wmsClass.getDeclaredMethods()) {
+                String name = method.getName();
+                if (!("isKeyguardLocked".equals(name)
+                        || "isKeyguardShowingAndNotOccluded".equals(name))
+                        || method.getParameterCount() != 0
+                        || method.getReturnType() != boolean.class) continue;
+                method.setAccessible(true);
+                deoptimize(method);
+                hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    if (RuntimeConfig.enabled()
+                            && Binder.getCallingUid() >= Process.FIRST_APPLICATION_UID) {
+                        return false;
+                    }
+                    return chain.proceed();
+                });
+                installed++;
+            }
+            Log.i(TAG, "KEYGUARD_QUERY_MASK_INSTALLED methods=" + installed
+                    + " scope=application_uids_only; secure_state_unchanged=true");
+        } catch (Throwable error) {
+            Log.w(TAG, "KEYGUARD_QUERY_MASK_NOT_INSTALLED", error);
+        }
+    }
+
+    /**
+     * When Transparent Lock is active, do not deliver physical display-state and
+     * user-present broadcasts to application UIDs. Core system receivers still
+     * receive them. This complements the isInteractive() query mask so ordinary
+     * apps are less likely to pause playback merely because the panel is off.
+     */
+    private void installScreenStateBroadcastMask(ClassLoader loader) {
+        try {
+            Class<?> queueClass = Class.forName(BROADCAST_QUEUE_IMPL, false, loader);
+            Method target = null;
+            for (Method method : queueClass.getDeclaredMethods()) {
+                Class<?>[] types = method.getParameterTypes();
+                if (!"shouldSkipReceiver".equals(method.getName())
+                        || types.length != 3
+                        || !"com.android.server.am.BroadcastRecord".equals(types[1].getName())
+                        || types[2] != int.class
+                        || method.getReturnType() != String.class) continue;
+                target = method;
+                break;
+            }
+            if (target == null) {
+                Log.w(TAG, "SCREEN_BROADCAST_MASK_NOT_INSTALLED reason=BroadcastQueueImpl.shouldSkipReceiver signature_missing");
+                return;
+            }
+            target.setAccessible(true);
+            deoptimize(target);
+            hook(target).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                if (!RuntimeConfig.enabled()) return chain.proceed();
+                Object record;
+                Object intentObject;
+                try {
+                    record = chain.getArg(1);
+                    intentObject = Reflect.getField(record, "intent");
+                } catch (Throwable error) {
+                    Log.w(TAG, "SCREEN_BROADCAST_MASK_RECORD_READ_FAILED; preserving native delivery", error);
+                    return chain.proceed();
+                }
+                if (!(intentObject instanceof Intent)) return chain.proceed();
+                String action = ((Intent) intentObject).getAction();
+
+                if (!Intent.ACTION_SCREEN_OFF.equals(action)
+                        && !Intent.ACTION_SCREEN_ON.equals(action)
+                        && !Intent.ACTION_USER_PRESENT.equals(action)) {
+                    return chain.proceed();
+                }
+
+                try {
+                    int index = ((Number) chain.getArg(2)).intValue();
+                    Object receiversObject = Reflect.getField(record, "receivers");
+                    if (receiversObject instanceof List) {
+                        List<?> receivers = (List<?>) receiversObject;
+                        if (index >= 0 && index < receivers.size()) {
+                            Object receiver = receivers.get(index);
+                            Method uidGetter = Reflect.findMethod(record.getClass(), "getReceiverUid", 1);
+                            if (uidGetter != null) {
+                                Object uidValue = uidGetter.invoke(record, receiver);
+                                if (uidValue instanceof Number) {
+                                    int uid = ((Number) uidValue).intValue();
+                                    if (uid >= Process.FIRST_APPLICATION_UID) {
+                                        Log.i(TAG, "SCREEN_STATE_BROADCAST_SUPPRESSED action=" + action
+                                                + " uid=" + uid + " receiverIndex=" + index);
+                                        return "transparent_lock_screen_state_masked";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable error) {
+                    Log.w(TAG, "SCREEN_BROADCAST_MASK_CALLBACK_FAILED; preserving native delivery action="
+                            + action, error);
+                }
+                return chain.proceed();
+            });
+            Log.i(TAG, "SCREEN_BROADCAST_MASK_INSTALLED method=" + target.toGenericString()
+                    + " actions=SCREEN_OFF,SCREEN_ON,USER_PRESENT scope=application_uids_only");
+        } catch (Throwable error) {
+            Log.w(TAG, "SCREEN_BROADCAST_MASK_NOT_INSTALLED", error);
+        }
+    }
+
     private void installSystemUiHooks(ClassLoader loader) {
         RuntimeContext.set(findApplicationContext());
         RuntimeConfig.initialize(RuntimeContext.get());
+        SystemUiKeepAlive.initialize(RuntimeContext.get());
 
         installSystemUiStateHooks(loader);
         installSystemUiBlankingHooks(loader);
@@ -340,14 +460,27 @@ public final class TransparentLockModule extends XposedModule {
             Class<?> rootBinder = Class.forName(
                     "com.android.systemui.keyguard.ui.binder.KeyguardRootViewBinder", false, loader);
             for (Method method : rootBinder.getDeclaredMethods()) {
-                if (!"bind".equals(method.getName()) || method.getParameterCount() < 1
-                        || !ViewGroup.class.isAssignableFrom(method.getParameterTypes()[0])) continue;
+                if (!"bind".equals(method.getName()) || method.getParameterCount() < 1) continue;
+                boolean hasViewGroupParameter = false;
+                for (Class<?> parameter : method.getParameterTypes()) {
+                    if (ViewGroup.class.isAssignableFrom(parameter)) {
+                        hasViewGroupParameter = true;
+                        break;
+                    }
+                }
+                if (!hasViewGroupParameter) continue;
                 method.setAccessible(true);
                 deoptimize(method);
                 hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Object result = chain.proceed();
-                    Object root = chain.getArg(0);
-                    if (root instanceof View) SystemUiDecorationController.onKeyguardRootBound((View) root);
+                    boolean foundRoot = false;
+                    for (Object arg : chain.getArgs().toArray()) {
+                        if (arg instanceof View && arg instanceof ViewGroup) {
+                            SystemUiDecorationController.onKeyguardRootBound((View) arg);
+                            foundRoot = true;
+                        }
+                    }
+                    if (!foundRoot) Log.w(TAG, "KEYGUARD_ROOT_BIND_COMPLETED_WITHOUT_VIEW_ARG");
                     return result;
                 });
                 installed++;
@@ -383,8 +516,7 @@ public final class TransparentLockModule extends XposedModule {
                 deoptimize(addClockViews);
                 hook(addClockViews).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Object result = chain.proceed();
-                    Object root = chain.getArg(1);
-                    if (root instanceof View) SystemUiDecorationController.scanViewTree((View) root);
+                    scanAllViewArguments(chain.getArgs().toArray(), "KeyguardClockViewBinder.addClockViews");
                     return result;
                 });
                 installed++;
@@ -394,8 +526,7 @@ public final class TransparentLockModule extends XposedModule {
                 deoptimize(applyConstraints);
                 hook(applyConstraints).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Object result = chain.proceed();
-                    Object root = chain.getArg(1);
-                    if (root instanceof View) SystemUiDecorationController.scanViewTree((View) root);
+                    scanAllViewArguments(chain.getArgs().toArray(), "KeyguardClockViewBinder.applyConstraints");
                     return result;
                 });
                 installed++;
@@ -403,6 +534,9 @@ public final class TransparentLockModule extends XposedModule {
         } catch (Throwable error) {
             Log.w(TAG, "KeyguardClockViewBinder hooks unavailable", error);
         }
+
+        installExplicitSystemUiViewHooks(loader);
+        installBinderRootRefreshHooks(loader);
 
         try {
             Class<?> sharedContainer = Class.forName(
@@ -426,6 +560,145 @@ public final class TransparentLockModule extends XposedModule {
 
         Log.i(TAG, "Lockscreen blanking hooks installed=" + installed
                 + " (clock, notification stack, status row, indications, shortcuts; swipe/QS/nav kept)");
+    }
+
+    private void installExplicitSystemUiViewHooks(ClassLoader loader) {
+        String[] targets = {
+                "com.android.systemui.statusbar.phone.PhoneStatusBarView",
+                "com.android.systemui.statusbar.phone.KeyguardStatusBarView",
+                "com.android.systemui.shared.clocks.view.FlexClockViewGroup",
+                "com.android.systemui.shared.clocks.view.FlexClockTextView",
+                "com.android.systemui.customization.clocks.view.DigitalClockTextView",
+                "com.android.systemui.keyguard.ui.view.KeyguardIndicationArea",
+                "com.android.systemui.statusbar.phone.KeyguardIndicationTextView",
+                "com.android.systemui.statusbar.HeadsUpStatusBarView",
+                "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow",
+                "com.android.systemui.statusbar.window.StatusBarWindowView",
+                "com.android.systemui.charging.WirelessChargingAnimation$WirelessChargingView"
+        };
+        for (String name : targets) {
+            try {
+                Class<?> type = Class.forName(name, false, loader);
+                if (!View.class.isAssignableFrom(type)) {
+                    Log.w(TAG, "DIRECT_VIEW_HOOK_SKIPPED class=" + name + " reason=not_a_View");
+                    continue;
+                }
+                int installed = 0;
+                for (Method method : type.getDeclaredMethods()) {
+                    String methodName = method.getName();
+                    Class<?>[] params = method.getParameterTypes();
+                    boolean visibility = "setVisibility".equals(methodName)
+                            && params.length == 1 && params[0] == int.class;
+                    boolean lifecycle = ("onAttachedToWindow".equals(methodName)
+                            || "onFinishInflate".equals(methodName)) && params.length == 0;
+                    lifecycle |= "onLayout".equals(methodName) && params.length == 5
+                            && params[0] == boolean.class;
+                    lifecycle |= "onMeasure".equals(methodName) && params.length == 2
+                            && params[0] == int.class && params[1] == int.class;
+                    if (!visibility && !lifecycle) continue;
+                    try {
+                        method.setAccessible(true);
+                        deoptimize(method);
+                        if (visibility) {
+                            hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                                View view = (View) chain.getThisObject();
+                                int requested = ((Number) chain.getArg(0)).intValue();
+                                int filtered = SystemUiDecorationController.filterSubclassVisibility(view, requested);
+                                if (filtered == requested) return chain.proceed();
+                                boolean previous = SystemUiDecorationController.beginVisibilityPassThrough();
+                                try {
+                                    return chain.proceed(new Object[]{filtered});
+                                } finally {
+                                    SystemUiDecorationController.endVisibilityPassThrough(previous);
+                                }
+                            });
+                        } else {
+                            hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                                Object result = chain.proceed();
+                                SystemUiDecorationController.onExplicitViewLifecycle(
+                                        (View) chain.getThisObject(), name, methodName);
+                                return result;
+                            });
+                        }
+                        installed++;
+                    } catch (Throwable methodError) {
+                        Log.w(TAG, "DIRECT_VIEW_HOOK_FAILED class=" + name
+                                + " method=" + method.toGenericString(), methodError);
+                    }
+                }
+                Log.i(TAG, "DIRECT_VIEW_HOOKS_INSTALLED class=" + name + " count=" + installed);
+            } catch (ClassNotFoundException missing) {
+                Log.w(TAG, "DIRECT_VIEW_CLASS_NOT_FOUND class=" + name);
+            } catch (Throwable error) {
+                Log.w(TAG, "DIRECT_VIEW_CLASS_HOOK_FAILED class=" + name, error);
+            }
+        }
+    }
+
+    private void installBinderRootRefreshHooks(ClassLoader loader) {
+        hookControllerViewAttached(loader,
+                "com.android.systemui.statusbar.phone.PhoneStatusBarViewController");
+        hookControllerViewAttached(loader,
+                "com.android.systemui.statusbar.phone.KeyguardStatusBarViewController");
+        hookControllerViewAttached(loader,
+                "com.android.systemui.statusbar.phone.HeadsUpAppearanceController");
+
+        try {
+            Class<?> binder = Class.forName(
+                    "com.android.systemui.keyguard.ui.binder.KeyguardIndicationAreaBinder", false, loader);
+            Method bind = Reflect.findMethod(binder, "bind", 3);
+            if (bind != null) {
+                deoptimize(bind);
+                hook(bind).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object result = chain.proceed();
+                    scanAllViewArguments(chain.getArgs().toArray(), "KeyguardIndicationAreaBinder.bind");
+                    return result;
+                });
+                Log.i(TAG, "DIRECT_BINDER_HOOK_INSTALLED KeyguardIndicationAreaBinder.bind");
+            } else {
+                Log.w(TAG, "KeyguardIndicationAreaBinder.bind not found");
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "KeyguardIndicationAreaBinder hook unavailable", error);
+        }
+    }
+
+    private void hookControllerViewAttached(ClassLoader loader, String className) {
+        try {
+            Class<?> controller = Class.forName(className, false, loader);
+            Method attached = Reflect.findMethod(controller, "onViewAttached", 0);
+            if (attached == null) {
+                Log.w(TAG, "CONTROLLER_VIEW_HOOK_NOT_FOUND class=" + className);
+                return;
+            }
+            deoptimize(attached);
+            hook(attached).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object result = chain.proceed();
+                Object view = Reflect.getField(chain.getThisObject(), "mView");
+                if (view instanceof View) {
+                    SystemUiDecorationController.onExplicitViewLifecycle(
+                            (View) view, className, "onViewAttached");
+                } else {
+                    Log.w(TAG, "CONTROLLER_VIEW_NOT_RESOLVED class=" + className);
+                }
+                return result;
+            });
+            Log.i(TAG, "CONTROLLER_VIEW_HOOK_INSTALLED class=" + className + ".onViewAttached");
+        } catch (Throwable error) {
+            Log.w(TAG, "CONTROLLER_VIEW_HOOK_UNAVAILABLE class=" + className, error);
+        }
+    }
+
+    private void scanAllViewArguments(Object[] args, String source) {
+        int count = 0;
+        if (args == null) return;
+        for (Object arg : args) {
+            if (arg instanceof View) {
+                SystemUiDecorationController.onExplicitViewLifecycle((View) arg, source, "argument_scan");
+                count++;
+            }
+        }
+        Log.i(TAG, "BINDER_VIEW_ARGUMENT_SCAN source=" + source + " views=" + count);
     }
 
     private void installSystemUiBlurHooks(ClassLoader loader) {

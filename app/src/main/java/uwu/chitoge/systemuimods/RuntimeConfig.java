@@ -84,8 +84,8 @@ final class RuntimeConfig {
             boolean power = Settings.Global.getInt(resolver, SettingsKeys.POWER_TAKEOVER, 0) == 1;
             // Hide status-bar indicators by default in Transparent Lock, as requested.
             boolean hideIcons = Settings.Global.getInt(resolver, SettingsKeys.HIDE_STATUS_ICONS, 1) == 1;
-            boolean disableTimeout = Settings.Global.getInt(resolver, SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT, 0) == 1;
-            boolean disableAutoDim = Settings.Global.getInt(resolver, SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM, 0) == 1;
+            boolean disableTimeout = Settings.Global.getInt(resolver, SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT, 1) == 1;
+            boolean disableAutoDim = Settings.Global.getInt(resolver, SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM, 1) == 1;
 
             State previous = cached;
             State next = new State(enabled, enabled && power, hideIcons,

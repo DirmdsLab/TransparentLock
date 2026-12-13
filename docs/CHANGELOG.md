@@ -1,9 +1,32 @@
 # Changelog
 
+## v0.4.2
+
+- Hook the target SystemUI classes confirmed in the supplied Android 16 SystemUI.apk: PhoneStatusBarView, KeyguardStatusBarView, FlexClockViewGroup, HeadsUpStatusBarView, ExpandableNotificationRow, StatusBarWindowView and charging/indication views.
+- Add direct hooks for subclass overrides of setVisibility(int), specifically FlexClockViewGroup and KeyguardStatusBarView. The generic View.setVisibility hook alone did not catch these overrides.
+- Re-scan status-bar, clock, Keyguard indication and Heads-up roots from their concrete binders/controllers and lifecycle methods.
+- Hide ExpandableNotificationRow and HeadsUpStatusBarView while Transparent Lock is active, so heads-up notifications (including USB debugging and Download Manager notifications) do not appear over the transparent lockscreen.
+- Preserve PhoneStatusBarView and StatusBarWindowView gesture roots; Quick Settings swipe-down, navigation and the authentication bouncer are not hidden.
+- Mask WindowManagerService.isKeyguardLocked() and isKeyguardShowingAndNotOccluded() query results for application UIDs only; secure-state/authentication APIs remain unchanged.
+- Add a guarded BroadcastQueueImpl.shouldSkipReceiver hook that suppresses SCREEN_OFF, SCREEN_ON and USER_PRESENT broadcasts to application UIDs only while Transparent Lock is enabled. System UIDs continue receiving these broadcasts.
+- Add a public-API partial wake lock from the SystemUI process while the transparent lockscreen is showing and the display is off. It is acquired/released by screen state, Keyguard state and master switch. No PowerManagerService internal wake-lock/sleep methods are called.
+- Apply the existing keep-screen-on setting to both the Keyguard root and StatusBarWindowView to improve lockscreen idle timeout/dim handling.
+- Expand diagnostic logging for direct view hooks, hidden view classes, suppressed broadcasts and CPU keep-alive state. Control App log reader now captures up to 1000 lines.
+- Package remains uwu.chitoge.systemuimods; versionCode 8.
+
+## v0.4.1
+
+- Hide the visual descendants of the actual `PhoneStatusBarView` root instead of relying only on a small list of resource IDs.
+- Keep `PhoneStatusBarView` itself visible and preserve its touch handler so swipe-down can open Quick Settings.
+- Make the status-bar window/root background transparent while the feature is active and restore the original background when disabled.
+- Expand Keyguard matching for clock/date, owner information, indication text, charging estimates/animations, battery estimates, device-entry and lock icons.
+- Add one-time status-bar view-tree diagnostics (`STATUS_BAR_ROOT_FOUND` and `STATUS_BAR_TREE`) to the existing debug log.
+- Rename the Control App option to Hide Status Bar Content and clarify that the visual content is hidden, not the swipe gesture.
+- No new system_server hooks, PowerManagerService hooks, wake locks, or manual sleep/wake calls added.
+
 ## 0.4.0
 
-- Power press while already locked now delegates to the original `PhoneWindowManager.powerPress()` implementation instead of manually invoking sleep APIs.
-- Power presses while the display is already asleep delegate to the native wake path.
+- Power press while already locked delegates to the original `PhoneWindowManager.powerPress()` implementation instead of manually invoking sleep APIs.
 - Added Control App switches for status-bar indicator hiding, lockscreen timeout prevention and best-effort auto-dim prevention.
 - Added SystemUI Keyguard-root `keepScreenOn` handling with restoration of the root's original flag.
 - Added status-bar indicator matching for signal, Wi-Fi, battery, privacy and status notification icons while leaving the Quick Settings panel and swipe-down surface untouched.

@@ -90,7 +90,8 @@ final class RootShell {
         // Unset hide-status-icons key defaults to ON for the requested blank lockscreen.
         return new SettingsSnapshot(true, "1".equals(enabled), "1".equals(power),
                 hideIcons == null || "null".equals(hideIcons) || "1".equals(hideIcons),
-                "1".equals(timeout), "1".equals(autoDim), "");
+                timeout == null || "null".equals(timeout) || "1".equals(timeout),
+                autoDim == null || "null".equals(autoDim) || "1".equals(autoDim), "");
     }
 
     static Result writeBoolean(String key, boolean value) {
@@ -105,7 +106,7 @@ final class RootShell {
 
     static Result readDebugLog() {
         // Read only this module's tag. Keep the result bounded for the UI clipboard.
-        return run("logcat -d -v threadtime -t 350 TransparentLock:V '*:S'", 25, 65536);
+        return run("logcat -d -v threadtime -t 1000 TransparentLock:V '*:S'", 25, 131072);
     }
 
     private static boolean isAllowedKey(String key) {

@@ -1,19 +1,24 @@
 package uwu.chitoge.systemuimods;
 
-import android.util.Log;
+import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 
 /**
- * Hides lockscreen decoration while retaining the Keyguard root, gestures,
- * authentication bouncer, navigation bar and Quick Settings shade.
+ * Hides Keyguard decorations and the visual children of PhoneStatusBarView.
+ * The PhoneStatusBarView root itself is deliberately kept VISIBLE and keeps
+ * its touch handler so a downward swipe can still open Quick Settings.
  */
 final class SystemUiDecorationController {
     private static final String TAG = "TransparentLock";
@@ -24,6 +29,22 @@ final class SystemUiDecorationController {
 
     private static final Set<String> LOCKSCREEN_DECOR_IDS;
     private static final Set<String> STATUS_BAR_INDICATOR_IDS;
+    private static final String[] LOCKSCREEN_ID_TOKENS = {
+            "keyguard_clock", "lockscreen_clock", "clock_view", "clock_container",
+            "clock_switch", "clock_frame", "clock_text", "clock", "date_view", "date_text", "date",
+            "smartspace", "keyguard_indication", "indication_area", "indication_text",
+            "owner_info", "ownerinfo", "charging_time", "charging_status",
+            "charging_estimate", "battery_estimate", "user_chip", "user_avatar", "user_switcher", "keyguard_bottom_area",
+            "device_entry_icon", "lock_icon", "aod_notification_icon",
+            "notification_stack", "shared_notification_container"
+    };
+    private static final String[] STATUS_BAR_ID_TOKENS = {
+            "status_bar_contents", "status_bar_icons", "status_icon_area",
+            "status_icon_container", "system_icons", "notification_icon_area",
+            "mobile_signal", "mobile_group", "wifi_group", "battery", "carrier",
+            "operator_name", "status_bar_clock", "status_bar_user_chip_container", "privacy_dot", "privacy_chip",
+            "vpn", "alarm_clock", "bluetooth", "location", "hotspot", "ethernet"
+    };
 
     static {
         Set<String> decor = new HashSet<>();
@@ -56,7 +77,12 @@ final class SystemUiDecorationController {
                 "lock_icon_view",
                 "lock_icon_bg",
                 "nssl_placeholder",
-                "clock");
+                "clock",
+                "owner_info",
+                "owner_info_text",
+                "charging_status",
+                "charging_estimate",
+                "battery_estimate");
         LOCKSCREEN_DECOR_IDS = Collections.unmodifiableSet(decor);
 
         Set<String> indicators = new HashSet<>();
@@ -113,6 +139,14 @@ final class SystemUiDecorationController {
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View, Boolean> ORIGINAL_KEEP_SCREEN_ON =
             Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<View, Drawable> ORIGINAL_STATUS_BAR_BACKGROUNDS =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Set<View> STATUS_BAR_ROOTS =
+            Collections.newSetFromMap(new WeakHashMap<>());
+    private static final Set<View> TARGET_ROOTS =
+            Collections.newSetFromMap(new WeakHashMap<>());
+    private static final Set<View> HIDDEN_VIEWS_LOGGED =
+            Collections.newSetFromMap(new WeakHashMap<>());
 
     private static volatile int statusBarState = -1;
     private static volatile boolean keyguardShowing;
@@ -129,18 +163,29 @@ final class SystemUiDecorationController {
         }
         if (previous != state) Log.i(TAG, "STATUS_BAR_STATE " + previous + " -> " + state);
         refreshAll();
+        SystemUiKeepAlive.update("status_bar_state=" + state);
     }
 
     static void onKeyguardShowingChanged(boolean showing) {
         if (keyguardShowing != showing) Log.i(TAG, "KEYGUARD_SHOWING " + showing);
         keyguardShowing = showing;
         refreshAll();
+        SystemUiKeepAlive.update("keyguard_showing=" + showing);
     }
 
     static boolean shouldBlank() {
         int state = statusBarState;
         boolean lockedUi = state == STATE_KEYGUARD || state == STATE_SHADE_LOCKED || keyguardShowing;
         return RuntimeConfig.enabled() && lockedUi;
+    }
+
+    static boolean isKeyguardUiShowing() {
+        int state = statusBarState;
+        return keyguardShowing || state == STATE_KEYGUARD || state == STATE_SHADE_LOCKED;
+    }
+
+    private static boolean shouldHideStatusBarContent() {
+        return shouldBlank() && RuntimeConfig.hideStatusIcons();
     }
 
     private static boolean shouldKeepKeyguardAwake() {
@@ -150,47 +195,160 @@ final class SystemUiDecorationController {
 
     private static boolean isLockscreenDecoration(View view) {
         if (view == null) return false;
-        String className = view.getClass().getName();
-        if (className.equals("com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout")
-                || className.equals("com.android.systemui.statusbar.notification.stack.ui.view.SharedNotificationContainer")
-                || className.equals("com.android.systemui.statusbar.phone.KeyguardBottomAreaView")
-                || className.equals("com.android.systemui.statusbar.policy.Clock")
-                || className.endsWith("KeyguardIndicationTextView")
-                || className.endsWith("KeyguardIndicationArea")) {
+        if (hasResourceId(view, LOCKSCREEN_DECOR_IDS) || hasResourceIdToken(view, LOCKSCREEN_ID_TOKENS)) {
             return true;
         }
-        return hasResourceId(view, LOCKSCREEN_DECOR_IDS);
+
+        String name = view.getClass().getName().toLowerCase(Locale.ROOT);
+        return name.contains("keyguardclock")
+                || name.contains("clockview")
+                || name.contains("textclock")
+                || name.contains("digitalclock")
+                || name.contains("dateview")
+                || name.contains("smartspace")
+                || name.contains("keyguardindication")
+                || name.contains("indicationtext")
+                || name.contains("ownerinfo")
+                || name.contains("chargingstatus")
+                || name.contains("chargingestimate")
+                || name.contains("wirelesscharginglayout")
+                || name.contains("wirelesschargingview")
+                || name.contains("charginganimation")
+                || name.contains("batteryestimate")
+                || name.contains("keyguardbottomarea")
+                || name.contains("keyguardindicationarea")
+                || name.contains("keyguardindicationtextview")
+                || name.contains("flexclockviewgroup")
+                || name.contains("flexclocktextview")
+                || name.contains("digitalclocktextview")
+                || name.contains("variabledateview")
+                || name.contains("wirelesschargingview")
+                || name.contains("charginganimation")
+                || name.contains("deviceentryicon")
+                || name.contains("lockicon");
     }
 
     private static boolean isStatusBarIndicator(View view) {
         if (view == null) return false;
-        if (hasResourceId(view, STATUS_BAR_INDICATOR_IDS)) return true;
+        if (hasResourceId(view, STATUS_BAR_INDICATOR_IDS) || hasResourceIdToken(view, STATUS_BAR_ID_TOKENS)) {
+            return true;
+        }
 
-        String name = view.getClass().getName().toLowerCase(java.util.Locale.ROOT);
+        String name = view.getClass().getName().toLowerCase(Locale.ROOT);
         return name.contains("statusbariconview")
                 || name.contains("statusbarmobileview")
                 || name.contains("statusbarwifiview")
                 || name.contains("batterymeterview")
                 || name.contains("privacydotview")
-                || name.contains("carriertextview")
+                || name.contains("carriertext")
                 || name.contains("operatornameview")
-                || name.contains("keyguardstatusbarview");
+                || name.contains("keyguardstatusbarview")
+                || name.contains("notificationiconarea")
+                || name.contains("userchip")
+                || name.contains("useravatar")
+                || name.contains("statusbarbatteryview")
+                || name.contains("statusbariconcontainer")
+                || name.contains("statusbarcarrier");
     }
 
     private static boolean hasResourceId(View view, Set<String> names) {
-        int id = view.getId();
-        if (id == View.NO_ID) return false;
-        try {
-            return names.contains(view.getResources().getResourceEntryName(id));
-        } catch (Throwable ignored) {
-            return false;
+        String entry = resourceEntryName(view);
+        return entry != null && names.contains(entry);
+    }
+
+    private static boolean hasResourceIdToken(View view, String[] tokens) {
+        String entry = resourceEntryName(view);
+        if (entry == null) return false;
+        for (String token : tokens) {
+            if (entry.contains(token)) return true;
         }
+        return false;
+    }
+
+    private static String resourceEntryName(View view) {
+        if (view == null || view.getId() == View.NO_ID) return null;
+        try {
+            return view.getResources().getResourceEntryName(view.getId()).toLowerCase(Locale.ROOT);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isPhoneStatusBarRoot(View view) {
+        if (view == null) return false;
+        String simple = view.getClass().getSimpleName();
+        return "PhoneStatusBarView".equals(simple);
+    }
+
+    private static boolean isStatusBarWindowRoot(View view) {
+        if (view == null) return false;
+        return "StatusBarWindowView".equals(view.getClass().getSimpleName());
+    }
+
+    private static boolean isExplicitlyHiddenClass(View view) {
+        if (view == null) return false;
+        String name = view.getClass().getName().toLowerCase(Locale.ROOT);
+        return name.contains("flexclockviewgroup")
+                || name.contains("flexclocktextview")
+                || name.contains("digitalclocktextview")
+                || name.contains("keyguardindicationarea")
+                || name.contains("keyguardindicationtextview")
+                || name.contains("headsupstatusbarview")
+                || name.contains("expandablenotificationrow")
+                || name.contains("wirelesschargingview");
+    }
+
+    private static View findPhoneStatusBarRoot(View view) {
+        View current = view;
+        for (int depth = 0; current != null && depth < 32; depth++) {
+            if (isPhoneStatusBarRoot(current)) return current;
+            ViewParent parent = current.getParent();
+            current = parent instanceof View ? (View) parent : null;
+        }
+        return null;
+    }
+
+    private static boolean isStatusBarContentDescendant(View view) {
+        View root = findPhoneStatusBarRoot(view);
+        return root != null && root != view;
+    }
+
+    private static boolean isQuickSettingsDescendant(View view) {
+        View current = view;
+        for (int depth = 0; current != null && depth < 32; depth++) {
+            String name = current.getClass().getSimpleName().toLowerCase(Locale.ROOT);
+            if (name.contains("quickstatusbarheader")
+                    || name.contains("quicksettings")
+                    || name.startsWith("qspanel")
+                    || name.contains("qscontainer")
+                    || name.contains("qsfragment")
+                    || name.contains("tilelayout")) {
+                return true;
+            }
+            ViewParent parent = current.getParent();
+            current = parent instanceof View ? (View) parent : null;
+        }
+        return false;
     }
 
     private static boolean shouldHideView(View view) {
         if (!shouldBlank() || view == null) return false;
+
+        // Quick Settings must remain interactive even while the lockscreen is transparent.
+        if (isQuickSettingsDescendant(view)) return false;
+
+        // Never hide the gesture roots themselves. Their touch handlers own swipe-down.
+        if (isPhoneStatusBarRoot(view) || isStatusBarWindowRoot(view)) return false;
+
+        // Explicit Android 16 SystemUI targets. These classes are confirmed in the
+        // supplied SystemUI.apk and include classes overriding View.setVisibility().
+        if (isExplicitlyHiddenClass(view)) return true;
+
+        // Hide every visual child of PhoneStatusBarView while preserving its root.
+        if (shouldHideStatusBarContent() && isStatusBarContentDescendant(view)) return true;
+
         if (isLockscreenDecoration(view)) return true;
-        return RuntimeConfig.hideStatusIcons() && isStatusBarIndicator(view);
+        return shouldHideStatusBarContent() && isStatusBarIndicator(view);
     }
 
     static boolean isBackgroundScrim(View view) {
@@ -215,7 +373,62 @@ final class SystemUiDecorationController {
     }
 
     static void onViewAdded(View view) {
-        if (view != null) onViewAddedShallow(view);
+        if (view == null) return;
+        try {
+            RuntimeContext.set(view.getContext());
+            RuntimeConfig.initialize(view.getContext());
+            SystemUiKeepAlive.initialize(view.getContext());
+        } catch (Throwable ignored) {}
+        onViewAddedShallow(view);
+
+        View phoneStatusBar = findPhoneStatusBarRoot(view);
+        if (phoneStatusBar != null) {
+            scanViewTree(phoneStatusBar);
+        } else if (isPhoneStatusBarRoot(view) || isStatusBarWindowRoot(view)) {
+            scanViewTree(view);
+        }
+
+        View current = view;
+        for (int depth = 0; current != null && depth < 32; depth++) {
+            if (isStatusBarWindowRoot(current)) {
+                applyStatusBarRootBackground(current);
+                rememberAndApplyKeepScreenOn(current);
+            }
+            ViewParent parent = current.getParent();
+            current = parent instanceof View ? (View) parent : null;
+        }
+    }
+
+    static void onExplicitViewLifecycle(View view, String hookClass, String hookMethod) {
+        if (view == null) return;
+        onViewAdded(view);
+        boolean statusRoot = isPhoneStatusBarRoot(view) || isStatusBarWindowRoot(view);
+        boolean diagnosticRoot = statusRoot
+                || view.getClass().getName().toLowerCase(Locale.ROOT).contains("keyguardstatusbarview")
+                || view.getClass().getName().toLowerCase(Locale.ROOT).contains("flexclockviewgroup")
+                || view.getClass().getName().toLowerCase(Locale.ROOT).contains("keyguardindicationarea")
+                || view.getClass().getName().toLowerCase(Locale.ROOT).contains("headsupstatusbarview");
+        if (diagnosticRoot) {
+            logTargetTreeOnce(view, hookClass + "." + hookMethod);
+        } else if (isExplicitlyHiddenClass(view)
+                || (shouldHideStatusBarContent() && isStatusBarIndicator(view))) {
+            logTargetOnce(view, hookClass + "." + hookMethod);
+        }
+        if (statusRoot) scanViewTree(view);
+    }
+
+    static int filterSubclassVisibility(View view, int requestedVisibility) {
+        return filterVisibility(view, requestedVisibility);
+    }
+
+    static boolean beginVisibilityPassThrough() {
+        boolean previous = internalVisibilityChange.get();
+        internalVisibilityChange.set(true);
+        return previous;
+    }
+
+    static void endVisibilityPassThrough(boolean previous) {
+        internalVisibilityChange.set(previous);
     }
 
     static void onKeyguardRootBound(View root) {
@@ -226,6 +439,7 @@ final class SystemUiDecorationController {
             }
         }
         applyKeepScreenOn(root);
+        onViewAdded(root);
         scanViewTree(root);
         Log.i(TAG, "KEYGUARD_ROOT_BOUND class=" + root.getClass().getName()
                 + " keepAwake=" + shouldKeepKeyguardAwake());
@@ -236,12 +450,15 @@ final class SystemUiDecorationController {
         KNOWN_VIEWS.put(view, Boolean.TRUE);
         if (shouldHideView(view)) {
             synchronized (ORIGINAL_VISIBILITY) {
-                ORIGINAL_VISIBILITY.put(view, requestedVisibility);
+                Integer previous = ORIGINAL_VISIBILITY.get(view);
+                // Do not replace the saved visible state with the nested super.setVisibility(INVISIBLE)
+                // call made by an overridden SystemUI setVisibility implementation.
+                if (previous == null || requestedVisibility != View.INVISIBLE) {
+                    ORIGINAL_VISIBILITY.put(view, requestedVisibility);
+                }
             }
             return View.INVISIBLE;
         }
-        // Track normal SystemUI updates while the optional hide switch is OFF so
-        // restoration always uses the latest requested visibility.
         synchronized (ORIGINAL_VISIBILITY) {
             if (ORIGINAL_VISIBILITY.containsKey(view)) {
                 ORIGINAL_VISIBILITY.put(view, requestedVisibility);
@@ -253,6 +470,12 @@ final class SystemUiDecorationController {
     static void scanViewTree(View view) {
         if (view == null) return;
         onViewAddedShallow(view);
+        if (isPhoneStatusBarRoot(view)) {
+            applyStatusBarRootBackground(view);
+            logStatusBarRootOnce(view);
+        } else if (isStatusBarWindowRoot(view)) {
+            applyStatusBarRootBackground(view);
+        }
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             int count;
@@ -268,6 +491,15 @@ final class SystemUiDecorationController {
     private static void onViewAddedShallow(View view) {
         if (view == null) return;
         KNOWN_VIEWS.put(view, Boolean.TRUE);
+        if (isPhoneStatusBarRoot(view)) {
+            applyStatusBarRootBackground(view);
+            logStatusBarRootOnce(view);
+        }
+        if (isStatusBarWindowRoot(view)) {
+            applyStatusBarRootBackground(view);
+            rememberAndApplyKeepScreenOn(view);
+        }
+
         if (!shouldHideView(view)) return;
         boolean firstSeen;
         synchronized (ORIGINAL_VISIBILITY) {
@@ -275,8 +507,103 @@ final class SystemUiDecorationController {
             if (firstSeen) ORIGINAL_VISIBILITY.put(view, view.getVisibility());
         }
         if (view.getVisibility() != View.INVISIBLE) {
-            if (firstSeen) Log.i(TAG, "DECORATION_HIDDEN " + describe(view));
+            if (firstSeen) Log.i(TAG, "DECORATION_HIDDEN " + describe(view)
+                    + " explicitClass=" + isExplicitlyHiddenClass(view));
+            synchronized (HIDDEN_VIEWS_LOGGED) {
+                if (!HIDDEN_VIEWS_LOGGED.contains(view)) {
+                    HIDDEN_VIEWS_LOGGED.add(view);
+                    Log.i(TAG, "TARGET_VIEW_HIDDEN class=" + view.getClass().getName()
+                            + " id=" + resourceEntryName(view));
+                }
+            }
             setVisibilityInternally(view, View.INVISIBLE);
+        }
+    }
+
+    private static void applyStatusBarRootBackground(View root) {
+        if (root == null) return;
+        boolean hideBackground = shouldHideStatusBarContent();
+        if (hideBackground) {
+            synchronized (ORIGINAL_STATUS_BAR_BACKGROUNDS) {
+                if (!ORIGINAL_STATUS_BAR_BACKGROUNDS.containsKey(root)) {
+                    ORIGINAL_STATUS_BAR_BACKGROUNDS.put(root, root.getBackground());
+                }
+            }
+            if (root.getBackground() != null) {
+                root.setBackgroundColor(Color.TRANSPARENT);
+            }
+        } else {
+            Drawable original;
+            boolean captured;
+            synchronized (ORIGINAL_STATUS_BAR_BACKGROUNDS) {
+                captured = ORIGINAL_STATUS_BAR_BACKGROUNDS.containsKey(root);
+                original = ORIGINAL_STATUS_BAR_BACKGROUNDS.remove(root);
+            }
+            if (captured) root.setBackground(original);
+        }
+    }
+
+    private static boolean markTargetLogged(View view) {
+        synchronized (TARGET_ROOTS) {
+            if (TARGET_ROOTS.contains(view)) return false;
+            TARGET_ROOTS.add(view);
+            return true;
+        }
+    }
+
+    private static void logTargetOnce(View view, String source) {
+        if (view == null || !markTargetLogged(view)) return;
+        Log.i(TAG, "DIRECT_TARGET_VIEW source=" + source
+                + " class=" + view.getClass().getName()
+                + " visibility=" + view.getVisibility()
+                + " id=" + resourceEntryName(view));
+    }
+
+    private static void logTargetTreeOnce(View root, String source) {
+        if (root == null || !markTargetLogged(root)) return;
+        Log.i(TAG, "DIRECT_TARGET_ROOT_FOUND source=" + source
+                + " class=" + root.getClass().getName()
+                + " visibility=" + root.getVisibility()
+                + " id=" + resourceEntryName(root));
+        dumpViewTree(root, 0, new int[]{0});
+    }
+
+    private static void rememberAndApplyKeepScreenOn(View view) {
+        if (view == null) return;
+        synchronized (ORIGINAL_KEEP_SCREEN_ON) {
+            if (!ORIGINAL_KEEP_SCREEN_ON.containsKey(view)) {
+                ORIGINAL_KEEP_SCREEN_ON.put(view, view.getKeepScreenOn());
+            }
+        }
+        applyKeepScreenOn(view);
+    }
+
+    private static void logStatusBarRootOnce(View root) {
+        synchronized (STATUS_BAR_ROOTS) {
+            if (STATUS_BAR_ROOTS.contains(root)) return;
+            STATUS_BAR_ROOTS.add(root);
+        }
+        Log.i(TAG, "STATUS_BAR_ROOT_FOUND class=" + root.getClass().getName()
+                + " visibility=" + root.getVisibility()
+                + " clickable=" + root.isClickable()
+                + " enabled=" + root.isEnabled()
+                + " touchHandlerPreserved=true");
+        dumpViewTree(root, 0, new int[]{0});
+    }
+
+    private static void dumpViewTree(View view, int depth, int[] count) {
+        if (view == null || count[0] >= 80 || depth > 8) return;
+        count[0]++;
+        Log.i(TAG, "STATUS_BAR_TREE " + describe(view)
+                + " visibility=" + view.getVisibility()
+                + " class=" + view.getClass().getName());
+        if (!(view instanceof ViewGroup)) return;
+        ViewGroup group = (ViewGroup) view;
+        int children;
+        try { children = group.getChildCount(); } catch (Throwable ignored) { return; }
+        for (int i = 0; i < children && count[0] < 80; i++) {
+            try { dumpViewTree(group.getChildAt(i), depth + 1, count); }
+            catch (Throwable ignored) {}
         }
     }
 
@@ -289,11 +616,9 @@ final class SystemUiDecorationController {
 
     private static String describe(View view) {
         String name = view.getClass().getName();
-        int id = view.getId();
-        if (id != View.NO_ID) {
-            try { name += "#" + view.getResources().getResourceEntryName(id); }
-            catch (Throwable ignored) { name += "#id=" + id; }
-        }
+        String entry = resourceEntryName(view);
+        if (entry != null) name += "#" + entry;
+        else if (view.getId() != View.NO_ID) name += "#id=" + view.getId();
         return name;
     }
 
@@ -329,6 +654,7 @@ final class SystemUiDecorationController {
                 + " disableTimeout=" + state.disableLockscreenTimeout
                 + " disableAutoDim=" + state.disableLockscreenAutoDim);
         refreshAll();
+        SystemUiKeepAlive.update("config_changed");
     }
 
     static void refreshAll() {
@@ -340,6 +666,11 @@ final class SystemUiDecorationController {
         for (View view : knownViews) {
             if (view == null) continue;
             try {
+                if (isPhoneStatusBarRoot(view) || isStatusBarWindowRoot(view)) {
+                    applyStatusBarRootBackground(view);
+                }
+                if (isStatusBarWindowRoot(view)) rememberAndApplyKeepScreenOn(view);
+
                 Integer original;
                 synchronized (ORIGINAL_VISIBILITY) {
                     original = ORIGINAL_VISIBILITY.get(view);

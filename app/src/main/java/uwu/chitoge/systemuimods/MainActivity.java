@@ -97,9 +97,9 @@ public final class MainActivity extends Activity {
         TextView appearanceTitle = sectionTitle("Lockscreen appearance & display");
         appearanceCard.addView(appearanceTitle);
 
-        hideStatusIconsSwitch = addSwitch(appearanceCard, "Hide Status Bar Indicators");
+        hideStatusIconsSwitch = addSwitch(appearanceCard, "Hide Status Bar Content");
         addDescription(appearanceCard,
-                "Hide mobile signal, Wi-Fi, battery, privacy and status notification icons. Lockscreen clock/content remain hidden by Transparent Lock. Swipe down still opens Quick Settings.");
+                "Hide the complete visual status-bar contents: carrier, clock, mobile signal, Wi-Fi, battery, privacy and notification icons. The status-bar touch root remains active so swipe-down still opens Quick Settings.");
         addDivider(appearanceCard, 18, 16);
 
         disableTimeoutSwitch = addSwitch(appearanceCard, "Disable Lockscreen Timeout");
@@ -190,7 +190,7 @@ public final class MainActivity extends Activity {
         copyLogsButton.setOnClickListener(v -> copyDebugLogs());
 
         TextView footer = new TextView(this);
-        footer.setText("Package: uwu.chitoge.systemuimods · v0.4.0 · Vector / LibXposed API 102");
+        footer.setText("Package: uwu.chitoge.systemuimods · v0.4.2 · Vector / LibXposed API 102");
         footer.setTextColor(Color.rgb(119, 133, 153));
         footer.setTextSize(11);
         footer.setGravity(Gravity.CENTER);
