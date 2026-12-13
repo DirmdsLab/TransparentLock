@@ -18,7 +18,6 @@ public final class TransparentLockModule extends XposedModule {
     private static final String KEYGUARD_CONTROLLER = "com.android.server.wm.KeyguardController";
     private static final String PHONE_WINDOW_MANAGER = "com.android.server.policy.PhoneWindowManager";
     private static final String POWER_MANAGER_BINDER = "com.android.server.power.PowerManagerService$BinderService";
-    private static final String POWER_MANAGER_SERVICE = "com.android.server.power.PowerManagerService";
     private static final String SCRIM_CONTROLLER = "com.android.systemui.statusbar.phone.ScrimController";
     private static final String SCRIM_VIEW = "com.android.systemui.scrim.ScrimView";
     private static final String STATUS_BAR_STATE_CONTROLLER =
@@ -71,7 +70,6 @@ public final class TransparentLockModule extends XposedModule {
             Class<?> keyguard = Class.forName(KEYGUARD_CONTROLLER, false, loader);
             installActivityVisibilityHook(keyguard);
             installSleepTokenHook(keyguard);
-            installKeyguardShowingHook(keyguard);
         } catch (Throwable error) {
             Log.e(TAG, "KeyguardController hook installation failed", error);
         }
@@ -79,17 +77,8 @@ public final class TransparentLockModule extends XposedModule {
         try {
             Class<?> policy = Class.forName(PHONE_WINDOW_MANAGER, false, loader);
             installPowerButtonHook(policy);
-            installPowerWakeRecoveryHook(policy);
         } catch (Throwable error) {
             Log.e(TAG, "PhoneWindowManager hook installation failed", error);
-        }
-
-        try {
-            Class<?> powerService = Class.forName(POWER_MANAGER_SERVICE, false, loader);
-            installScreenTimeoutHooks(powerService);
-            installPowerContinuityHooks(powerService);
-        } catch (Throwable error) {
-            Log.e(TAG, "PowerManagerService hook installation failed", error);
         }
 
         try {
@@ -99,130 +88,6 @@ public final class TransparentLockModule extends XposedModule {
             Log.w(TAG, "PowerManager BinderService query hooks unavailable", error);
         }
         Log.i(TAG, "SYSTEM_SERVER_HOOKS_INSTALL_END");
-    }
-
-    private void installKeyguardShowingHook(Class<?> keyguardClass) {
-        int installed = 0;
-        for (Method method : keyguardClass.getDeclaredMethods()) {
-            if (!"setKeyguardShown".equals(method.getName()) || method.getParameterCount() != 3) continue;
-            try {
-                method.setAccessible(true);
-                deoptimize(method);
-                hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                    Object result = chain.proceed();
-                    Object displayValue = chain.getArg(0);
-                    Object showingValue = chain.getArg(1);
-                    int displayId = displayValue instanceof Number ? ((Number) displayValue).intValue() : -1;
-                    if (displayId == 0 && showingValue instanceof Boolean) {
-                        SystemServerState.setKeyguardShowing((Boolean) showingValue, "KeyguardController.setKeyguardShown");
-                    }
-                    return result;
-                });
-                installed++;
-            } catch (Throwable error) {
-                Log.w(TAG, "Could not hook " + method.toGenericString(), error);
-            }
-        }
-        Log.i(TAG, "KeyguardController.setKeyguardShown hooks installed=" + installed);
-    }
-
-    private void installScreenTimeoutHooks(Class<?> powerServiceClass) {
-        Method timeout = Reflect.findMethod(powerServiceClass, "getScreenOffTimeoutLocked", 2);
-        if (timeout != null) {
-            deoptimize(timeout);
-            hook(timeout).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                if (RuntimeConfig.enabled() && RuntimeConfig.disableLockscreenTimeout()
-                        && SystemServerState.isKeyguardShowing()) {
-                    // Large but finite to avoid uptime + Long.MAX_VALUE overflow in PMS scheduling.
-                    return 315360000000L; // ten years
-                }
-                return chain.proceed();
-            });
-            Log.i(TAG, "Hook installed: PowerManagerService.getScreenOffTimeoutLocked");
-        } else {
-            Log.w(TAG, "PowerManagerService.getScreenOffTimeoutLocked(long,long) not found");
-        }
-
-        Method dimDuration = Reflect.findMethod(powerServiceClass, "getScreenDimDurationLocked", 1);
-        if (dimDuration != null) {
-            deoptimize(dimDuration);
-            hook(dimDuration).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                if (RuntimeConfig.enabled() && RuntimeConfig.disableLockscreenAutoDim()
-                        && SystemServerState.isKeyguardShowing()) return 0L;
-                return chain.proceed();
-            });
-            Log.i(TAG, "Hook installed: PowerManagerService.getScreenDimDurationLocked");
-        } else {
-            Log.w(TAG, "PowerManagerService.getScreenDimDurationLocked(long) not found");
-        }
-
-        Method defaultGroupTimeout = Reflect.findMethod(
-                powerServiceClass, "getDefaultGroupScreenOffTimeoutOverrideLocked", 2);
-        if (defaultGroupTimeout != null) {
-            deoptimize(defaultGroupTimeout);
-            hook(defaultGroupTimeout).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                if (RuntimeConfig.enabled() && RuntimeConfig.disableLockscreenTimeout()
-                        && SystemServerState.isKeyguardShowing()) return 315360000000L;
-                return chain.proceed();
-            });
-            Log.i(TAG, "Hook installed: PowerManagerService.getDefaultGroupScreenOffTimeoutOverrideLocked");
-        }
-    }
-
-    private void installPowerContinuityHooks(Class<?> powerServiceClass) {
-        Method goToSleep = Reflect.findMethod(powerServiceClass, "goToSleepInternal", 4);
-        if (goToSleep != null) {
-            deoptimize(goToSleep);
-            hook(goToSleep).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                Object reasonValue = chain.getArg(2);
-                int reason = reasonValue instanceof Number ? ((Number) reasonValue).intValue() : -1;
-                Object result = chain.proceed();
-                // PowerManager.GO_TO_SLEEP_REASON_POWER_BUTTON == 4.
-                if (reason == 4 && RuntimeConfig.enabled() && SystemServerState.isKeyguardShowing()) {
-                    PowerContinuityController.acquireForScreenOff();
-                }
-                return result;
-            });
-            Log.i(TAG, "Hook installed: PowerManagerService.goToSleepInternal (CPU continuity)");
-        } else {
-            Log.w(TAG, "PowerManagerService.goToSleepInternal(IntArray,long,int,int) not found");
-        }
-
-        Method wakeGroup = Reflect.findMethod(powerServiceClass, "wakePowerGroupLocked", 7);
-        if (wakeGroup != null) {
-            deoptimize(wakeGroup);
-            hook(wakeGroup).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                Object result = chain.proceed();
-                Object group = chain.getArg(0);
-                int groupId = Reflect.invokeInt(group, "getGroupId", -1);
-                if (groupId == 0) PowerContinuityController.release();
-                return result;
-            });
-            Log.i(TAG, "Hook installed: PowerManagerService.wakePowerGroupLocked (release CPU continuity)");
-        } else {
-            Log.w(TAG, "PowerManagerService.wakePowerGroupLocked method not found");
-        }
-    }
-
-    private void installPowerWakeRecoveryHook(Class<?> policyClass) {
-        Method method = Reflect.findMethod(policyClass, "interceptPowerKeyDown", 3);
-        if (method == null) {
-            Log.w(TAG, "PhoneWindowManager.interceptPowerKeyDown(KeyEvent,boolean,boolean) not found");
-            return;
-        }
-        deoptimize(method);
-        hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-            Object interactiveValue = chain.getArg(1);
-            boolean interactive = interactiveValue instanceof Boolean && (Boolean) interactiveValue;
-            if (RuntimeConfig.enabled() && RuntimeConfig.powerTakeover()
-                    && !interactive && SystemServerState.isKeyguardShowing()) {
-                // Clear a stale handled flag so the native wake-from-power-key path can run.
-                Reflect.setBooleanField(chain.getThisObject(), "mPowerKeyHandled", false);
-                Log.i(TAG, "Power wake recovery: screen-off Power press delegated to native wake path");
-            }
-            return chain.proceed();
-        });
-        Log.i(TAG, "Hook installed: PhoneWindowManager.interceptPowerKeyDown wake recovery");
     }
 
     private void installActivityVisibilityHook(Class<?> keyguardClass) {
@@ -243,7 +108,6 @@ public final class TransparentLockModule extends XposedModule {
             } catch (Throwable ignored) {}
 
             boolean showing = Reflect.invokeBoolean(controller, "isKeyguardShowing", false, displayId);
-            if (displayId == 0) SystemServerState.setKeyguardShowing(showing, "checkKeyguardVisibility");
             if (showing) return true;
             return chain.proceed();
         });
@@ -265,8 +129,6 @@ public final class TransparentLockModule extends XposedModule {
                     if (displayId != 0) return chain.proceed();
 
                     Object controller = chain.getThisObject();
-                    boolean keyguardShowing = Reflect.invokeBoolean(controller, "isKeyguardShowing", false, displayId);
-                    SystemServerState.setKeyguardShowing(keyguardShowing, "updateKeyguardSleepToken");
                     boolean aodShowing = Reflect.invokeBoolean(controller, "isAodShowing", true, displayId);
                     if (aodShowing) return chain.proceed();
 
@@ -303,19 +165,17 @@ public final class TransparentLockModule extends XposedModule {
             Object policy = chain.getThisObject();
             Object displayPolicy = Reflect.getField(policy, "mDefaultDisplayPolicy");
             boolean awake = Reflect.invokeBoolean(displayPolicy, "isAwake", false);
-            if (!awake) {
-                Log.i(TAG, "Power takeover: display is off; preserving native wake behavior");
-                return chain.proceed();
-            }
-
             Object keyguardDelegate = Reflect.getField(policy, "mKeyguardDelegate");
-            boolean keyguardShowing = SystemServerState.isKeyguardShowing()
-                    || Reflect.invokeBoolean(keyguardDelegate, "isShowing", false);
-            if (keyguardShowing) {
-                // Let PhoneWindowManager execute its own configured sleep path. Calling its
-                // sleep helper reflectively from inside powerPress caused duplicate policy work
-                // on this target ROM and could leave the following wake press in a bad state.
-                Log.i(TAG, "Power takeover: locked short press delegated to native powerPress");
+            boolean keyguardShowing = Reflect.invokeBoolean(keyguardDelegate, "isShowing", false);
+            Log.i(TAG, "POWER_PRESS takeover=true count=" + count
+                    + " displayAwake=" + awake + " keyguardShowing=" + keyguardShowing);
+
+            // When already locked, let PhoneWindowManager execute its untouched native
+            // powerPress path. Do not call sleepDefaultDisplayFromPowerButton/goToSleep
+            // from inside this hook: that re-entry caused unreliable wake/sleep behavior.
+            if (!awake || keyguardShowing) {
+                Log.i(TAG, "POWER_PRESS delegatedToNative reason="
+                        + (!awake ? "display_not_awake" : "already_locked"));
                 return chain.proceed();
             }
 
@@ -369,11 +229,9 @@ public final class TransparentLockModule extends XposedModule {
 
         installSystemUiStateHooks(loader);
         installSystemUiBlankingHooks(loader);
-        installSystemUiBinderHooks(loader);
         installSystemUiBlurHooks(loader);
         installScrimViewHook(loader);
         installLegacyScrimControllerHook(loader);
-        SystemUiDecorationController.onConfigChanged();
 
         Log.i(TAG, "SystemUI hook installation sequence completed");
     }
@@ -489,7 +347,7 @@ public final class TransparentLockModule extends XposedModule {
                 hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Object result = chain.proceed();
                     Object root = chain.getArg(0);
-                    if (root instanceof View) SystemUiDecorationController.scanViewTree((View) root);
+                    if (root instanceof View) SystemUiDecorationController.onKeyguardRootBound((View) root);
                     return result;
                 });
                 installed++;
@@ -518,6 +376,35 @@ public final class TransparentLockModule extends XposedModule {
         }
 
         try {
+            Class<?> clockBinder = Class.forName(
+                    "com.android.systemui.keyguard.ui.binder.KeyguardClockViewBinder", false, loader);
+            Method addClockViews = Reflect.findMethod(clockBinder, "addClockViews", 2);
+            if (addClockViews != null) {
+                deoptimize(addClockViews);
+                hook(addClockViews).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object result = chain.proceed();
+                    Object root = chain.getArg(1);
+                    if (root instanceof View) SystemUiDecorationController.scanViewTree((View) root);
+                    return result;
+                });
+                installed++;
+            }
+            Method applyConstraints = Reflect.findMethod(clockBinder, "applyConstraints", 4);
+            if (applyConstraints != null) {
+                deoptimize(applyConstraints);
+                hook(applyConstraints).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object result = chain.proceed();
+                    Object root = chain.getArg(1);
+                    if (root instanceof View) SystemUiDecorationController.scanViewTree((View) root);
+                    return result;
+                });
+                installed++;
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "KeyguardClockViewBinder hooks unavailable", error);
+        }
+
+        try {
             Class<?> sharedContainer = Class.forName(
                     "com.android.systemui.statusbar.notification.stack.ui.view.SharedNotificationContainer",
                     false, loader);
@@ -539,139 +426,6 @@ public final class TransparentLockModule extends XposedModule {
 
         Log.i(TAG, "Lockscreen blanking hooks installed=" + installed
                 + " (clock, notification stack, status row, indications, shortcuts; swipe/QS/nav kept)");
-    }
-
-    private void installSystemUiBinderHooks(ClassLoader loader) {
-        int installed = 0;
-        try {
-            Class<?> keyguardState = Class.forName(KEYGUARD_STATE_CONTROLLER, false, loader);
-            for (Method method : keyguardState.getDeclaredMethods()) {
-                if (!("setShowing".equals(method.getName()) || "setShowingLocked".equals(method.getName()))
-                        || method.getParameterCount() < 1
-                        || method.getParameterTypes()[0] != boolean.class) continue;
-                try {
-                    method.setAccessible(true);
-                    deoptimize(method);
-                    hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                        Object result = chain.proceed();
-                        Object value = chain.getArg(0);
-                        if (value instanceof Boolean) {
-                            SystemUiDecorationController.onKeyguardShowingChanged((Boolean) value);
-                        }
-                        return result;
-                    });
-                    installed++;
-                } catch (Throwable error) {
-                    Log.w(TAG, "Could not hook keyguard showing method " + method.toGenericString(), error);
-                }
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "KeyguardStateController showing hooks unavailable", error);
-        }
-        Log.i(TAG, "KeyguardStateController setShowing hooks installed=" + installed);
-
-        try {
-            Class<?> clockBinder = Class.forName(
-                    "com.android.systemui.keyguard.ui.binder.KeyguardClockViewBinder", false, loader);
-            for (Method method : clockBinder.getDeclaredMethods()) {
-                if (!("addClockViews".equals(method.getName()) || "applyConstraints".equals(method.getName()))
-                        || method.getParameterCount() < 2) continue;
-                try {
-                    method.setAccessible(true);
-                    deoptimize(method);
-                    hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                        Object result = chain.proceed();
-                        if ("addClockViews".equals(method.getName())) {
-                            SystemUiDecorationController.hideClockControllerViews(chain.getArg(0));
-                        }
-                        Object root = chain.getArg(1);
-                        if (root instanceof View) SystemUiDecorationController.scanViewTree((View) root);
-                        return result;
-                    });
-                    installed++;
-                } catch (Throwable error) {
-                    Log.w(TAG, "Could not hook dynamic clock binder " + method.toGenericString(), error);
-                }
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "Dynamic clock binder hooks unavailable", error);
-        }
-
-        try {
-            Class<?> indicationBinder = Class.forName(
-                    "com.android.systemui.keyguard.ui.binder.KeyguardIndicationAreaBinder", false, loader);
-            Method bind = Reflect.findMethod(indicationBinder, "bind", 3);
-            if (bind != null) {
-                deoptimize(bind);
-                hook(bind).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                    Object result = chain.proceed();
-                    Object root = chain.getArg(0);
-                    if (root instanceof View) SystemUiDecorationController.scanViewTree((View) root);
-                    return result;
-                });
-                installed++;
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "KeyguardIndicationAreaBinder hook unavailable", error);
-        }
-
-        try {
-            Class<?> indicationController = Class.forName(
-                    "com.android.systemui.statusbar.KeyguardIndicationController", false, loader);
-            Method setArea = Reflect.findMethod(indicationController, "setIndicationArea", 1);
-            if (setArea != null) {
-                deoptimize(setArea);
-                hook(setArea).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                    Object result = chain.proceed();
-                    Object area = chain.getArg(0);
-                    if (area instanceof View) SystemUiDecorationController.forceHide((View) area);
-                    return result;
-                });
-                installed++;
-            }
-            for (Method method : indicationController.getDeclaredMethods()) {
-                if (!("updateBatteryIndication".equals(method.getName())
-                        || "updateIndication".equals(method.getName()))) continue;
-                try {
-                    method.setAccessible(true);
-                    deoptimize(method);
-                    hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                        Object result = chain.proceed();
-                        // Battery-full ETA and charging messages are rendered in the same
-                        // Keyguard indication area; reapply after every battery refresh.
-                        SystemUiDecorationController.refreshAll();
-                        return result;
-                    });
-                    installed++;
-                } catch (Throwable methodError) {
-                    Log.w(TAG, "Could not hook charging indication method " + method.toGenericString(), methodError);
-                }
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "KeyguardIndicationController hook unavailable", error);
-        }
-
-        try {
-            Class<?> notificationBinder = Class.forName(
-                    "com.android.systemui.statusbar.notification.stack.ui.viewbinder.SharedNotificationContainerBinder",
-                    false, loader);
-            Method bind = Reflect.findMethod(notificationBinder, "bind", 2);
-            if (bind != null) {
-                deoptimize(bind);
-                hook(bind).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                    Object result = chain.proceed();
-                    Object container = chain.getArg(0);
-                    if (container instanceof View) SystemUiDecorationController.forceHide((View) container);
-                    return result;
-                });
-                installed++;
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "SharedNotificationContainerBinder hook unavailable", error);
-        }
-
-        Log.i(TAG, "SystemUI binder-specific hooks installed=" + installed
-                + " (dynamic clock views, indication/battery estimate, notification container)");
     }
 
     private void installSystemUiBlurHooks(ClassLoader loader) {

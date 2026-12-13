@@ -15,24 +15,25 @@ final class RootShell {
             this.output = output == null ? "" : output;
         }
 
-        boolean isSuccess() {
-            return exitCode == 0;
-        }
+        boolean isSuccess() { return exitCode == 0; }
     }
 
     static final class SettingsSnapshot {
         final boolean root;
         final boolean enabled;
         final boolean powerTakeover;
+        final boolean hideStatusIcons;
         final boolean disableLockscreenTimeout;
         final boolean disableLockscreenAutoDim;
         final String error;
 
         SettingsSnapshot(boolean root, boolean enabled, boolean powerTakeover,
-                boolean disableLockscreenTimeout, boolean disableLockscreenAutoDim, String error) {
+                         boolean hideStatusIcons, boolean disableLockscreenTimeout,
+                         boolean disableLockscreenAutoDim, String error) {
             this.root = root;
             this.enabled = enabled;
             this.powerTakeover = powerTakeover;
+            this.hideStatusIcons = hideStatusIcons;
             this.disableLockscreenTimeout = disableLockscreenTimeout;
             this.disableLockscreenAutoDim = disableLockscreenAutoDim;
             this.error = error == null ? "" : error;
@@ -43,62 +44,79 @@ final class RootShell {
         String command = "echo __TL_UID__; id -u; "
                 + "echo __TL_ENABLED__; settings get global " + SettingsKeys.ENABLED + "; "
                 + "echo __TL_POWER__; settings get global " + SettingsKeys.POWER_TAKEOVER + "; "
+                + "echo __TL_HIDE_ICONS__; settings get global " + SettingsKeys.HIDE_STATUS_ICONS + "; "
                 + "echo __TL_TIMEOUT__; settings get global " + SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT + "; "
-                + "echo __TL_AUTODIM__; settings get global " + SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM;
-        Result result = run(command);
+                + "echo __TL_AUTO_DIM__; settings get global " + SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM;
+        Result result = run(command, 25, 32768);
         if (!result.isSuccess()) {
-            return new SettingsSnapshot(false, false, false, true, true,
+            return new SettingsSnapshot(false, false, false, true, false, false,
                     result.output.isEmpty() ? "Root command failed (exit " + result.exitCode + ")" : result.output.trim());
         }
 
         String uid = null;
         String enabled = null;
         String power = null;
+        String hideIcons = null;
         String timeout = null;
         String autoDim = null;
         String section = "";
         for (String raw : result.output.split("\\r?\\n")) {
             String line = raw.trim();
-            if ("__TL_UID__".equals(line)) { section = "uid"; continue; }
-            if ("__TL_ENABLED__".equals(line)) { section = "enabled"; continue; }
-            if ("__TL_POWER__".equals(line)) { section = "power"; continue; }
-            if ("__TL_TIMEOUT__".equals(line)) { section = "timeout"; continue; }
-            if ("__TL_AUTODIM__".equals(line)) { section = "autoDim"; continue; }
+            if (line.startsWith("__TL_")) {
+                if ("__TL_UID__".equals(line)) section = "uid";
+                else if ("__TL_ENABLED__".equals(line)) section = "enabled";
+                else if ("__TL_POWER__".equals(line)) section = "power";
+                else if ("__TL_HIDE_ICONS__".equals(line)) section = "hide";
+                else if ("__TL_TIMEOUT__".equals(line)) section = "timeout";
+                else if ("__TL_AUTO_DIM__".equals(line)) section = "dim";
+                continue;
+            }
             if (line.isEmpty()) continue;
-            if ("uid".equals(section) && uid == null) uid = line;
-            else if ("enabled".equals(section) && enabled == null) enabled = line;
-            else if ("power".equals(section) && power == null) power = line;
-            else if ("timeout".equals(section) && timeout == null) timeout = line;
-            else if ("autoDim".equals(section) && autoDim == null) autoDim = line;
+            switch (section) {
+                case "uid": if (uid == null) uid = line; break;
+                case "enabled": if (enabled == null) enabled = line; break;
+                case "power": if (power == null) power = line; break;
+                case "hide": if (hideIcons == null) hideIcons = line; break;
+                case "timeout": if (timeout == null) timeout = line; break;
+                case "dim": if (autoDim == null) autoDim = line; break;
+                default: break;
+            }
         }
 
         if (!"0".equals(uid)) {
-            return new SettingsSnapshot(false, false, false, true, true,
+            return new SettingsSnapshot(false, false, false, true, false, false,
                     "Root access was not granted by su.");
         }
-        // New lockscreen options default to enabled on an upgraded installation.
-        boolean timeoutEnabled = timeout == null || "null".equalsIgnoreCase(timeout) || "1".equals(timeout);
-        boolean autoDimEnabled = autoDim == null || "null".equalsIgnoreCase(autoDim) || "1".equals(autoDim);
+        // Unset hide-status-icons key defaults to ON for the requested blank lockscreen.
         return new SettingsSnapshot(true, "1".equals(enabled), "1".equals(power),
-                timeoutEnabled, autoDimEnabled, "");
+                hideIcons == null || "null".equals(hideIcons) || "1".equals(hideIcons),
+                "1".equals(timeout), "1".equals(autoDim), "");
     }
 
     static Result writeBoolean(String key, boolean value) {
-        if (!SettingsKeys.ENABLED.equals(key)
-                && !SettingsKeys.POWER_TAKEOVER.equals(key)
-                && !SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT.equals(key)
-                && !SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM.equals(key)) {
-            return new Result(2, "Refusing unknown settings key.");
-        }
+        if (!isAllowedKey(key)) return new Result(2, "Refusing unknown settings key.");
         String command = "settings put global " + key + " " + (value ? "1" : "0")
                 + " && echo __TL_WRITE_OK__";
-        Result result = run(command);
+        Result result = run(command, 25, 32768);
         if (result.isSuccess() && result.output.contains("__TL_WRITE_OK__")) return result;
         if (result.isSuccess()) return new Result(1, result.output + "\nSettings write was not confirmed.");
         return result;
     }
 
-    private static Result run(String command) {
+    static Result readDebugLog() {
+        // Read only this module's tag. Keep the result bounded for the UI clipboard.
+        return run("logcat -d -v threadtime -t 350 TransparentLock:V '*:S'", 25, 65536);
+    }
+
+    private static boolean isAllowedKey(String key) {
+        return SettingsKeys.ENABLED.equals(key)
+                || SettingsKeys.POWER_TAKEOVER.equals(key)
+                || SettingsKeys.HIDE_STATUS_ICONS.equals(key)
+                || SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT.equals(key)
+                || SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM.equals(key);
+    }
+
+    private static Result run(String command, int timeoutSeconds, int maxOutputBytes) {
         Process process = null;
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Thread reader = null;
@@ -109,27 +127,27 @@ final class RootShell {
             final Process child = process;
             reader = new Thread(() -> {
                 try (InputStream input = child.getInputStream()) {
-                    byte[] buffer = new byte[1024];
+                    byte[] buffer = new byte[2048];
                     int count;
                     while ((count = input.read(buffer)) != -1) {
                         synchronized (output) {
-                            if (output.size() < 32768) {
-                                int allowed = Math.min(count, 32768 - output.size());
+                            if (output.size() < maxOutputBytes) {
+                                int allowed = Math.min(count, maxOutputBytes - output.size());
                                 output.write(buffer, 0, allowed);
                             }
                         }
                     }
                 } catch (Exception ignored) {
-                    // A timed-out process closes this stream when destroyed.
+                    // Stream is closed when the process exits or is destroyed.
                 }
             }, "TransparentLockRootReader");
             reader.setDaemon(true);
             reader.start();
 
-            if (!process.waitFor(25, TimeUnit.SECONDS)) {
+            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 if (reader != null) reader.join(500);
-                return new Result(124, "Root command timed out. Check the Magisk superuser prompt.");
+                return new Result(124, "Root command timed out. Check the root manager permission prompt.");
             }
             if (reader != null) reader.join(1000);
             String text;

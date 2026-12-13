@@ -1,11 +1,9 @@
 package uwu.chitoge.systemuimods;
 
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
-import android.util.Log;
 
-import java.lang.reflect.Array;
-import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -13,7 +11,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 
-/** Hides lockscreen-only decoration while preserving the Keyguard root, bouncer, QS and nav. */
+/**
+ * Hides lockscreen decoration while retaining the Keyguard root, gestures,
+ * authentication bouncer, navigation bar and Quick Settings shade.
+ */
 final class SystemUiDecorationController {
     private static final String TAG = "TransparentLock";
 
@@ -21,21 +22,15 @@ final class SystemUiDecorationController {
     private static final int STATE_KEYGUARD = 1;
     private static final int STATE_SHADE_LOCKED = 2;
 
-    private static final Set<String> TARGET_IDS;
+    private static final Set<String> LOCKSCREEN_DECOR_IDS;
+    private static final Set<String> STATUS_BAR_INDICATOR_IDS;
+
     static {
-        Set<String> ids = new HashSet<>();
-        Collections.addAll(ids,
-                // Keyguard clock / smartspace.
+        Set<String> decor = new HashSet<>();
+        Collections.addAll(decor,
                 "keyguard_status_view",
                 "lockscreen_clock_view",
                 "lockscreen_clock_view_large",
-                "keyguard_clock_view",
-                "keyguard_clock_view_large",
-                "clock_view",
-                "clock_container",
-                "clockView",
-                "big_clock_container",
-                "small_clock_container",
                 "smartspace_container",
                 "tag_smartspace_view",
                 "bc_smartspace_view",
@@ -46,32 +41,13 @@ final class SystemUiDecorationController {
                 "analog_clock",
                 "low_light_text_clock",
                 "status_view_media_container",
-                // Notification cards and lockscreen notification icons.
-                "notification_stack_scroller",
-                "notification_stack_scroll_layout",
-                "shared_notification_container",
-                "notification_main_column_container",
-                "notification_main_column",
-                "notification_icon_area",
-                "notification_icon_container",
                 "aod_notification_icon_container",
-                "nssl_placeholder",
-                // Lock-screen-only status and indication elements.
-                "keyguard_status_bar",
+                "notification_stack_scroller",
+                "shared_notification_container",
                 "keyguard_indication_area",
                 "keyguard_indication_text",
                 "keyguard_indication_text_bottom",
-                "keyguard_indication_charging_time",
-                "keyguard_indication_charging_time_dock",
-                "keyguard_indication_charging_time_fast",
-                "keyguard_indication_charging_time_slowly",
-                "keyguard_indication_charging_time_wireless",
                 "keyguard_bottom_area",
-                "keyguard_carrier_text",
-                "carrier_text",
-                "system_icons_container",
-                "statusIcons",
-                "status_icon_area",
                 "start_button",
                 "end_button",
                 "device_entry_icon_view",
@@ -79,32 +55,84 @@ final class SystemUiDecorationController {
                 "device_entry_icon_fg",
                 "lock_icon_view",
                 "lock_icon_bg",
+                "nssl_placeholder",
                 "clock");
-        TARGET_IDS = Collections.unmodifiableSet(ids);
+        LOCKSCREEN_DECOR_IDS = Collections.unmodifiableSet(decor);
+
+        Set<String> indicators = new HashSet<>();
+        Collections.addAll(indicators,
+                "keyguard_status_bar",
+                "system_icons_container",
+                "system_icons",
+                "statusIcons",
+                "status_icon_area",
+                "status_icon_container",
+                "status_bar_icons",
+                "status_bar_system_icons",
+                "status_bar_contents",
+                "status_bar_left_side",
+                "status_bar_mobile_signal_group",
+                "mobile_combo",
+                "mobile_signal_group",
+                "mobile_signal",
+                "wifi_group",
+                "wifi_signal",
+                "signal_cluster",
+                "battery",
+                "battery_icon",
+                "battery_meter_view",
+                "battery_percentage",
+                "battery_percentage_view",
+                "status_bar_battery",
+                "status_bar_clock",
+                "notification_icon_area",
+                "notification_lights_out",
+                "status_bar_notification_icon_area",
+                "privacy_dot",
+                "privacy_chip",
+                "operator_name",
+                "carrier_text",
+                "keyguard_carrier_text",
+                "vpn",
+                "alarm_clock",
+                "cast",
+                "bluetooth",
+                "location",
+                "hotspot",
+                "volume",
+                "zen",
+                "rotate",
+                "ethernet",
+                "headset");
+        STATUS_BAR_INDICATOR_IDS = Collections.unmodifiableSet(indicators);
     }
 
+    private static final Map<View, Boolean> KNOWN_VIEWS =
+            Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View, Integer> ORIGINAL_VISIBILITY =
             Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<View, Boolean> ROOT_VIEWS =
+    private static final Map<View, Boolean> ORIGINAL_KEEP_SCREEN_ON =
             Collections.synchronizedMap(new WeakHashMap<>());
 
     private static volatile int statusBarState = -1;
     private static volatile boolean keyguardShowing;
-    private static volatile boolean restoring;
     private static final ThreadLocal<Boolean> internalVisibilityChange =
             ThreadLocal.withInitial(() -> false);
 
     static void onStatusBarStateChanged(int state) {
         int previous = statusBarState;
         statusBarState = state;
-        if (state == STATE_SHADE) keyguardShowing = false;
-        else if (state == STATE_KEYGUARD || state == STATE_SHADE_LOCKED) keyguardShowing = true;
-        if (previous != state) Log.i(TAG, "StatusBar state=" + state);
+        if (state == STATE_SHADE) {
+            keyguardShowing = false;
+        } else if (state == STATE_KEYGUARD || state == STATE_SHADE_LOCKED) {
+            keyguardShowing = true;
+        }
+        if (previous != state) Log.i(TAG, "STATUS_BAR_STATE " + previous + " -> " + state);
         refreshAll();
     }
 
     static void onKeyguardShowingChanged(boolean showing) {
-        if (keyguardShowing != showing) Log.i(TAG, "Keyguard showing=" + showing);
+        if (keyguardShowing != showing) Log.i(TAG, "KEYGUARD_SHOWING " + showing);
         keyguardShowing = showing;
         refreshAll();
     }
@@ -115,37 +143,54 @@ final class SystemUiDecorationController {
         return RuntimeConfig.enabled() && lockedUi;
     }
 
-    static boolean isTargetView(View view) {
+    private static boolean shouldKeepKeyguardAwake() {
+        return shouldBlank() && (RuntimeConfig.disableLockscreenTimeout()
+                || RuntimeConfig.disableLockscreenAutoDim());
+    }
+
+    private static boolean isLockscreenDecoration(View view) {
         if (view == null) return false;
         String className = view.getClass().getName();
-
-        // Android 16 clock plugins use FlexClock views rather than the legacy Clock widget.
-        if (className.endsWith("FlexClockViewGroup")
-                || className.endsWith("FlexClockTextView")
-                || className.equals("com.android.keyguard.KeyguardClockSwitch")
-                || className.equals("com.android.systemui.keyguard.ui.view.KeyguardClockView")) {
-            return true;
-        }
-
         if (className.equals("com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout")
                 || className.equals("com.android.systemui.statusbar.notification.stack.ui.view.SharedNotificationContainer")
-                || className.equals("com.android.systemui.statusbar.phone.KeyguardStatusBarView")
                 || className.equals("com.android.systemui.statusbar.phone.KeyguardBottomAreaView")
                 || className.equals("com.android.systemui.statusbar.policy.Clock")
-                || className.equals("com.android.systemui.keyguard.ui.view.KeyguardIndicationArea")
                 || className.endsWith("KeyguardIndicationTextView")
                 || className.endsWith("KeyguardIndicationArea")) {
             return true;
         }
+        return hasResourceId(view, LOCKSCREEN_DECOR_IDS);
+    }
 
+    private static boolean isStatusBarIndicator(View view) {
+        if (view == null) return false;
+        if (hasResourceId(view, STATUS_BAR_INDICATOR_IDS)) return true;
+
+        String name = view.getClass().getName().toLowerCase(java.util.Locale.ROOT);
+        return name.contains("statusbariconview")
+                || name.contains("statusbarmobileview")
+                || name.contains("statusbarwifiview")
+                || name.contains("batterymeterview")
+                || name.contains("privacydotview")
+                || name.contains("carriertextview")
+                || name.contains("operatornameview")
+                || name.contains("keyguardstatusbarview");
+    }
+
+    private static boolean hasResourceId(View view, Set<String> names) {
         int id = view.getId();
         if (id == View.NO_ID) return false;
         try {
-            String entryName = view.getResources().getResourceEntryName(id);
-            return TARGET_IDS.contains(entryName);
+            return names.contains(view.getResources().getResourceEntryName(id));
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    private static boolean shouldHideView(View view) {
+        if (!shouldBlank() || view == null) return false;
+        if (isLockscreenDecoration(view)) return true;
+        return RuntimeConfig.hideStatusIcons() && isStatusBarIndicator(view);
     }
 
     static boolean isBackgroundScrim(View view) {
@@ -173,26 +218,39 @@ final class SystemUiDecorationController {
         if (view != null) onViewAddedShallow(view);
     }
 
-    static int filterVisibility(View view, int requestedVisibility) {
-        if (restoring || internalVisibilityChange.get()
-                || !isTargetView(view) || !shouldBlank()) return requestedVisibility;
-        synchronized (ORIGINAL_VISIBILITY) {
-            if (!ORIGINAL_VISIBILITY.containsKey(view)) {
-                ORIGINAL_VISIBILITY.put(view, view.getVisibility());
+    static void onKeyguardRootBound(View root) {
+        if (root == null) return;
+        synchronized (ORIGINAL_KEEP_SCREEN_ON) {
+            if (!ORIGINAL_KEEP_SCREEN_ON.containsKey(root)) {
+                ORIGINAL_KEEP_SCREEN_ON.put(root, root.getKeepScreenOn());
             }
-            // Remember SystemUI's latest requested state so it can be restored exactly.
-            ORIGINAL_VISIBILITY.put(view, requestedVisibility);
         }
-        return View.INVISIBLE;
+        applyKeepScreenOn(root);
+        scanViewTree(root);
+        Log.i(TAG, "KEYGUARD_ROOT_BOUND class=" + root.getClass().getName()
+                + " keepAwake=" + shouldKeepKeyguardAwake());
+    }
+
+    static int filterVisibility(View view, int requestedVisibility) {
+        if (view == null || internalVisibilityChange.get()) return requestedVisibility;
+        KNOWN_VIEWS.put(view, Boolean.TRUE);
+        if (shouldHideView(view)) {
+            synchronized (ORIGINAL_VISIBILITY) {
+                ORIGINAL_VISIBILITY.put(view, requestedVisibility);
+            }
+            return View.INVISIBLE;
+        }
+        // Track normal SystemUI updates while the optional hide switch is OFF so
+        // restoration always uses the latest requested visibility.
+        synchronized (ORIGINAL_VISIBILITY) {
+            if (ORIGINAL_VISIBILITY.containsKey(view)) {
+                ORIGINAL_VISIBILITY.put(view, requestedVisibility);
+            }
+        }
+        return requestedVisibility;
     }
 
     static void scanViewTree(View view) {
-        if (view == null) return;
-        ROOT_VIEWS.put(view, Boolean.TRUE);
-        scanViewTreeInternal(view);
-    }
-
-    private static void scanViewTreeInternal(View view) {
         if (view == null) return;
         onViewAddedShallow(view);
         if (view instanceof ViewGroup) {
@@ -202,59 +260,22 @@ final class SystemUiDecorationController {
             for (int i = 0; i < count; i++) {
                 View child;
                 try { child = group.getChildAt(i); } catch (Throwable ignored) { continue; }
-                if (child != null) scanViewTreeInternal(child);
+                if (child != null) scanViewTree(child);
             }
         }
-    }
-
-    /** Hide actual small/large clock plugin views, even when they have no useful resource ID. */
-    static void hideClockControllerViews(Object clockController) {
-        if (clockController == null || !shouldBlank()) return;
-        try {
-            hideClockFace(Reflect.getProperty(clockController, "smallClock"));
-            hideClockFace(Reflect.getProperty(clockController, "largeClock"));
-        } catch (Throwable error) {
-            Log.w(TAG, "Could not inspect dynamic clock controller", error);
-        }
-    }
-
-    private static void hideClockFace(Object clockFace) {
-        if (clockFace == null) return;
-        Object layout = Reflect.getProperty(clockFace, "layout");
-        Object views = Reflect.getProperty(layout, "views");
-        if (views instanceof Iterable<?>) {
-            for (Object item : (Iterable<?>) views) {
-                if (item instanceof View) forceHide((View) item);
-            }
-        } else if (views != null && views.getClass().isArray()) {
-            int length = Array.getLength(views);
-            for (int i = 0; i < length; i++) {
-                Object item = Array.get(views, i);
-                if (item instanceof View) forceHide((View) item);
-            }
-        }
-    }
-
-    /** Force-hide a specific known lockscreen-only view without depending on its resource name. */
-    static void forceHide(View view) {
-        if (view == null || !shouldBlank()) return;
-        synchronized (ORIGINAL_VISIBILITY) {
-            if (!ORIGINAL_VISIBILITY.containsKey(view)) {
-                ORIGINAL_VISIBILITY.put(view, view.getVisibility());
-            }
-        }
-        setVisibilityInternally(view, View.INVISIBLE);
     }
 
     private static void onViewAddedShallow(View view) {
-        if (!isTargetView(view)) return;
+        if (view == null) return;
+        KNOWN_VIEWS.put(view, Boolean.TRUE);
+        if (!shouldHideView(view)) return;
         boolean firstSeen;
         synchronized (ORIGINAL_VISIBILITY) {
             firstSeen = !ORIGINAL_VISIBILITY.containsKey(view);
             if (firstSeen) ORIGINAL_VISIBILITY.put(view, view.getVisibility());
         }
-        if (shouldBlank() && view.getVisibility() != View.INVISIBLE) {
-            if (firstSeen) Log.i(TAG, "Hiding lockscreen decoration " + describe(view));
+        if (view.getVisibility() != View.INVISIBLE) {
+            if (firstSeen) Log.i(TAG, "DECORATION_HIDDEN " + describe(view));
             setVisibilityInternally(view, View.INVISIBLE);
         }
     }
@@ -276,52 +297,81 @@ final class SystemUiDecorationController {
         return name;
     }
 
+    private static void applyKeepScreenOn(View view) {
+        if (view == null) return;
+        boolean keepAwake = shouldKeepKeyguardAwake();
+        try {
+            if (keepAwake) {
+                synchronized (ORIGINAL_KEEP_SCREEN_ON) {
+                    if (!ORIGINAL_KEEP_SCREEN_ON.containsKey(view)) {
+                        ORIGINAL_KEEP_SCREEN_ON.put(view, view.getKeepScreenOn());
+                    }
+                }
+                if (!view.getKeepScreenOn()) view.setKeepScreenOn(true);
+            } else {
+                Boolean original;
+                synchronized (ORIGINAL_KEEP_SCREEN_ON) {
+                    original = ORIGINAL_KEEP_SCREEN_ON.get(view);
+                }
+                if (original != null && view.getKeepScreenOn() != original) {
+                    view.setKeepScreenOn(original);
+                }
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "KEEP_SCREEN_ON_UPDATE_FAILED class=" + view.getClass().getName(), error);
+        }
+    }
+
     static void onConfigChanged() {
-        Log.i(TAG, "Config observer requested lockscreen decoration refresh");
+        RuntimeConfig.State state = RuntimeConfig.state();
+        Log.i(TAG, "CONFIG_REFRESH enabled=" + state.enabled
+                + " hideStatusIcons=" + state.hideStatusIcons
+                + " disableTimeout=" + state.disableLockscreenTimeout
+                + " disableAutoDim=" + state.disableLockscreenAutoDim);
         refreshAll();
     }
 
     static void refreshAll() {
-        if (shouldBlank()) {
-            ArrayList<View> roots;
-            synchronized (ROOT_VIEWS) { roots = new ArrayList<>(ROOT_VIEWS.keySet()); }
-            for (View root : roots) {
-                if (root != null) {
-                    try { scanViewTreeInternal(root); } catch (Throwable ignored) {}
-                }
-            }
-            ArrayList<View> views;
-            synchronized (ORIGINAL_VISIBILITY) {
-                views = new ArrayList<>(ORIGINAL_VISIBILITY.keySet());
-            }
-            for (View view : views) {
-                if (view == null) continue;
-                try {
-                    if (isTargetView(view) && view.getVisibility() != View.INVISIBLE) {
-                        setVisibilityInternally(view, View.INVISIBLE);
-                    }
-                } catch (Throwable ignored) {}
-            }
-            return;
+        ArrayList<View> knownViews;
+        synchronized (KNOWN_VIEWS) {
+            knownViews = new ArrayList<>(KNOWN_VIEWS.keySet());
         }
 
-        ArrayList<Map.Entry<View, Integer>> entries = new ArrayList<>();
-        synchronized (ORIGINAL_VISIBILITY) {
-            for (Map.Entry<View, Integer> entry : ORIGINAL_VISIBILITY.entrySet()) {
-                entries.add(new AbstractMap.SimpleImmutableEntry<>(entry.getKey(), entry.getValue()));
+        for (View view : knownViews) {
+            if (view == null) continue;
+            try {
+                Integer original;
+                synchronized (ORIGINAL_VISIBILITY) {
+                    original = ORIGINAL_VISIBILITY.get(view);
+                }
+
+                if (shouldHideView(view)) {
+                    if (original == null) {
+                        synchronized (ORIGINAL_VISIBILITY) {
+                            ORIGINAL_VISIBILITY.put(view, view.getVisibility());
+                        }
+                    }
+                    if (view.getVisibility() != View.INVISIBLE) {
+                        setVisibilityInternally(view, View.INVISIBLE);
+                    }
+                } else if (original != null && view.getVisibility() != original) {
+                    restoreVisibility(view, original);
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "VIEW_REFRESH_FAILED " + describe(view), error);
             }
-            ORIGINAL_VISIBILITY.clear();
         }
-        restoring = true;
-        try {
-            for (Map.Entry<View, Integer> entry : entries) {
-                View view = entry.getKey();
-                if (view == null) continue;
-                try { view.setVisibility(entry.getValue()); } catch (Throwable ignored) {}
-            }
-        } finally {
-            restoring = false;
+
+        ArrayList<View> roots;
+        synchronized (ORIGINAL_KEEP_SCREEN_ON) {
+            roots = new ArrayList<>(ORIGINAL_KEEP_SCREEN_ON.keySet());
         }
+        for (View root : roots) applyKeepScreenOn(root);
+    }
+
+    private static void restoreVisibility(View view, int visibility) {
+        setVisibilityInternally(view, visibility);
+        Log.i(TAG, "DECORATION_RESTORED " + describe(view));
     }
 
     private SystemUiDecorationController() {}

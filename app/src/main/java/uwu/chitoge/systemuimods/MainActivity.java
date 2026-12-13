@@ -1,16 +1,21 @@
 package uwu.chitoge.systemuimods;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -20,16 +25,21 @@ public final class MainActivity extends Activity {
 
     private Switch transparentSwitch;
     private Switch powerSwitch;
-    private Switch timeoutSwitch;
-    private Switch autoDimSwitch;
+    private Switch hideStatusIconsSwitch;
+    private Switch disableTimeoutSwitch;
+    private Switch disableAutoDimSwitch;
     private TextView statusText;
     private TextView rootText;
+    private TextView debugLogText;
+
     private boolean suppressCallbacks;
     private boolean rootAvailable;
     private boolean transparentEnabled;
     private boolean powerTakeover;
-    private boolean disableLockscreenTimeout = true;
-    private boolean disableLockscreenAutoDim = true;
+    private boolean hideStatusIcons = true;
+    private boolean disableTimeout;
+    private boolean disableAutoDim;
+    private String lastDebugLog = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -70,39 +80,47 @@ public final class MainActivity extends Activity {
         LinearLayout mainCard = card();
         page.addView(mainCard, params(-1, -2));
 
-        transparentSwitch = addSwitch(mainCard, "Transparent Lock", 17);
+        transparentSwitch = addSwitch(mainCard, "Transparent Lock");
         addDescription(mainCard,
-                "ON: keep the running app visible behind the secure Android lockscreen. OFF: use the normal Android lockscreen.", 8);
+                "ON: show the running app behind the secure Android lockscreen. OFF: use the normal Android lockscreen.");
         addDivider(mainCard, 20, 18);
 
-        powerSwitch = addSwitch(mainCard, "Take Over Power Button", 16);
+        powerSwitch = addSwitch(mainCard, "Take Over Power Button");
         addDescription(mainCard,
-                "ON: first short press shows the transparent lockscreen without turning the display off. The next short press uses Android's normal screen-off path.", 8);
-        addDivider(mainCard, 20, 18);
+                "ON: first short press shows the transparent lockscreen without sleeping the display. A second press uses Android's native Power behavior to turn the display off and wake it normally.");
 
-        timeoutSwitch = addSwitch(mainCard, "Disable Lockscreen Timeout", 16);
-        addDescription(mainCard,
-                "Keep the display awake while the transparent lockscreen is visible. The Power button can still turn the display off.", 8);
-        addDivider(mainCard, 18, 16);
+        LinearLayout appearanceCard = card();
+        LinearLayout.LayoutParams appearanceParams = params(-1, -2);
+        appearanceParams.topMargin = dp(18);
+        page.addView(appearanceCard, appearanceParams);
 
-        autoDimSwitch = addSwitch(mainCard, "Disable Lockscreen Auto-Dim", 16);
-        addDescription(mainCard,
-                "Prevent the inactivity dim phase while the transparent lockscreen is visible. This does not disable ambient-light-sensor brightness changes.", 8);
+        TextView appearanceTitle = sectionTitle("Lockscreen appearance & display");
+        appearanceCard.addView(appearanceTitle);
+
+        hideStatusIconsSwitch = addSwitch(appearanceCard, "Hide Status Bar Indicators");
+        addDescription(appearanceCard,
+                "Hide mobile signal, Wi-Fi, battery, privacy and status notification icons. Lockscreen clock/content remain hidden by Transparent Lock. Swipe down still opens Quick Settings.");
+        addDivider(appearanceCard, 18, 16);
+
+        disableTimeoutSwitch = addSwitch(appearanceCard, "Disable Lockscreen Timeout");
+        addDescription(appearanceCard,
+                "Keep the Keyguard window awake while Transparent Lock is active, preventing its normal idle screen timeout. Power can still turn the display off.");
+        addDivider(appearanceCard, 18, 16);
+
+        disableAutoDimSwitch = addSwitch(appearanceCard, "Disable Lockscreen Auto-Dim");
+        addDescription(appearanceCard,
+                "Best-effort window keep-awake behavior while locked. Android couples idle dim and screen timeout at the window level, so enabling this may also prevent timeout.");
 
         LinearLayout infoCard = card();
         LinearLayout.LayoutParams infoParams = params(-1, -2);
         infoParams.topMargin = dp(18);
         page.addView(infoCard, infoParams);
 
-        TextView infoTitle = new TextView(this);
-        infoTitle.setText("Security and media behavior");
-        infoTitle.setTextColor(Color.WHITE);
-        infoTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        infoTitle.setTextSize(15);
+        TextView infoTitle = sectionTitle("Security behavior");
         infoCard.addView(infoTitle);
 
         TextView info = new TextView(this);
-        info.setText("PIN, password, and pattern authentication remain native Android Keyguard. The module does not dismiss Keyguard or forward touches to the app behind it. When the panel is off, a temporary partial CPU wake lock can help background media continuity, but Android/vendor power policy and app-specific screen-off handling can still affect playback.");
+        info.setText("The module does not dismiss Keyguard or replace PIN, password, or pattern authentication. Touch input remains owned by SystemUI/Keyguard. Quick Settings and navigation remain available. Original services.jar and SystemUI.apk are not modified.");
         info.setTextColor(Color.rgb(173, 185, 202));
         info.setTextSize(13);
         LinearLayout.LayoutParams infoTextParams = params(-1, -2);
@@ -128,8 +146,51 @@ public final class MainActivity extends Activity {
         statusTextParams.topMargin = dp(8);
         statusCard.addView(statusText, statusTextParams);
 
+        LinearLayout debugCard = card();
+        LinearLayout.LayoutParams debugParams = params(-1, -2);
+        debugParams.topMargin = dp(18);
+        page.addView(debugCard, debugParams);
+
+        debugCard.addView(sectionTitle("Debug log"));
+        addDescription(debugCard,
+                "Read the latest TransparentLock messages from system_server and SystemUI. Load this after reproducing a problem, then copy the log and send it with the bug report.");
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams buttonsParams = params(-1, -2);
+        buttonsParams.topMargin = dp(12);
+        debugCard.addView(buttons, buttonsParams);
+
+        Button refreshLogsButton = new Button(this);
+        refreshLogsButton.setText("Load debug log");
+        buttons.addView(refreshLogsButton, new LinearLayout.LayoutParams(0, dp(48), 1f));
+
+        Button copyLogsButton = new Button(this);
+        copyLogsButton.setText("Copy log");
+        LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        copyParams.leftMargin = dp(8);
+        buttons.addView(copyLogsButton, copyParams);
+
+        debugLogText = new TextView(this);
+        debugLogText.setText("No log loaded yet. Tap Load debug log after testing.");
+        debugLogText.setTextColor(Color.rgb(190, 204, 222));
+        debugLogText.setTextSize(10);
+        debugLogText.setTypeface(Typeface.MONOSPACE);
+        debugLogText.setTextIsSelectable(true);
+        debugLogText.setPadding(dp(10), dp(10), dp(10), dp(10));
+        debugLogText.setBackgroundColor(Color.rgb(9, 13, 21));
+        ScrollView logScroll = new ScrollView(this);
+        logScroll.setFillViewport(false);
+        LinearLayout.LayoutParams logParams = params(-1, dp(280));
+        logParams.topMargin = dp(10);
+        debugCard.addView(logScroll, logParams);
+        logScroll.addView(debugLogText, new android.view.ViewGroup.LayoutParams(-1, -2));
+
+        refreshLogsButton.setOnClickListener(v -> loadDebugLogs());
+        copyLogsButton.setOnClickListener(v -> copyDebugLogs());
+
         TextView footer = new TextView(this);
-        footer.setText("Infinix X1101B · LineageOS GSI 23.2 / Android 16 · Vector / LibXposed API 102");
+        footer.setText("Package: uwu.chitoge.systemuimods · v0.4.0 · Vector / LibXposed API 102");
         footer.setTextColor(Color.rgb(119, 133, 153));
         footer.setTextSize(11);
         footer.setGravity(Gravity.CENTER);
@@ -138,47 +199,64 @@ public final class MainActivity extends Activity {
         page.addView(footer, footerParams);
 
         transparentSwitch.setOnCheckedChangeListener((button, checked) -> {
-            if (!suppressCallbacks && rootAvailable) saveValue(SettingsKeys.ENABLED, checked);
+            if (suppressCallbacks || !rootAvailable) return;
+            saveValue(SettingsKeys.ENABLED, checked);
         });
         powerSwitch.setOnCheckedChangeListener((button, checked) -> {
-            if (!suppressCallbacks && rootAvailable) saveValue(SettingsKeys.POWER_TAKEOVER, checked);
+            if (suppressCallbacks || !rootAvailable) return;
+            saveValue(SettingsKeys.POWER_TAKEOVER, checked);
         });
-        timeoutSwitch.setOnCheckedChangeListener((button, checked) -> {
-            if (!suppressCallbacks && rootAvailable) saveValue(SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT, checked);
+        hideStatusIconsSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (suppressCallbacks || !rootAvailable) return;
+            saveValue(SettingsKeys.HIDE_STATUS_ICONS, checked);
         });
-        autoDimSwitch.setOnCheckedChangeListener((button, checked) -> {
-            if (!suppressCallbacks && rootAvailable) saveValue(SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM, checked);
+        disableTimeoutSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (suppressCallbacks || !rootAvailable) return;
+            saveValue(SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT, checked);
+        });
+        disableAutoDimSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (suppressCallbacks || !rootAvailable) return;
+            saveValue(SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM, checked);
         });
 
         setContentView(scroll);
     }
 
-    private Switch addSwitch(LinearLayout parent, String label, int textSize) {
+    private Switch addSwitch(LinearLayout parent, String label) {
         Switch control = new Switch(this);
         control.setText(label);
         control.setTextColor(Color.WHITE);
-        control.setTextSize(textSize);
+        control.setTextSize(16);
         parent.addView(control, params(-1, -2));
         return control;
     }
 
-    private void addDescription(LinearLayout parent, String text, int topMargin) {
+    private void addDescription(LinearLayout parent, String message) {
         TextView description = new TextView(this);
-        description.setText(text);
+        description.setText(message);
         description.setTextColor(Color.rgb(173, 185, 202));
         description.setTextSize(13);
         LinearLayout.LayoutParams descriptionParams = params(-1, -2);
-        descriptionParams.topMargin = dp(topMargin);
+        descriptionParams.topMargin = dp(7);
         parent.addView(description, descriptionParams);
     }
 
-    private void addDivider(LinearLayout parent, int topMargin, int bottomMargin) {
+    private void addDivider(LinearLayout parent, int top, int bottom) {
         View divider = new View(this);
         divider.setBackgroundColor(Color.rgb(55, 66, 84));
         LinearLayout.LayoutParams dividerParams = params(-1, dp(1));
-        dividerParams.topMargin = dp(topMargin);
-        dividerParams.bottomMargin = dp(bottomMargin);
+        dividerParams.topMargin = dp(top);
+        dividerParams.bottomMargin = dp(bottom);
         parent.addView(divider, dividerParams);
+    }
+
+    private TextView sectionTitle(String label) {
+        TextView title = new TextView(this);
+        title.setText(label);
+        title.setTextColor(Color.WHITE);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setTextSize(15);
+        return title;
     }
 
     private void loadSettings() {
@@ -191,7 +269,7 @@ public final class MainActivity extends Activity {
                 if (!snapshot.root) {
                     rootText.setText("Root: unavailable");
                     statusText.setText(snapshot.error.isEmpty()
-                            ? "Grant root access to TransparentLock Control in Magisk, then reopen this app."
+                            ? "Grant root access to TransparentLock Control in your root manager, then reopen this app."
                             : snapshot.error);
                     setControlsEnabled(false);
                     return;
@@ -199,94 +277,112 @@ public final class MainActivity extends Activity {
 
                 transparentEnabled = snapshot.enabled;
                 powerTakeover = snapshot.powerTakeover;
-                disableLockscreenTimeout = snapshot.disableLockscreenTimeout;
-                disableLockscreenAutoDim = snapshot.disableLockscreenAutoDim;
-                syncSwitches();
+                hideStatusIcons = snapshot.hideStatusIcons;
+                disableTimeout = snapshot.disableLockscreenTimeout;
+                disableAutoDim = snapshot.disableLockscreenAutoDim;
                 rootText.setText("Root: granted · settings connected");
                 updateControlState();
-                statusText.setText(transparentEnabled
-                        ? "Transparent Lock is ON. Settings are read by the runtime hooks."
-                        : "Transparent Lock is OFF. Android lockscreen behavior is normal.");
+                statusText.setText(statusSummary());
             });
         });
     }
 
     private void saveValue(String key, boolean value) {
-        boolean previous = currentValue(key);
         setControlsEnabled(false);
         statusText.setText("Saving setting…");
         io.execute(() -> {
             RootShell.Result result = RootShell.writeBoolean(key, value);
             runOnUiThread(() -> {
                 if (!result.isSuccess()) {
-                    setLocalValue(key, previous);
-                    syncSwitches();
-                    statusText.setText("Could not save setting: " + result.output.trim());
                     updateControlState();
+                    statusText.setText("Could not save setting: " + result.output.trim());
                     return;
                 }
-
                 setLocalValue(key, value);
                 updateControlState();
-                statusText.setText(buildStatusText(key, value));
+                statusText.setText(statusSummary());
             });
         });
-    }
-
-    private boolean currentValue(String key) {
-        if (SettingsKeys.ENABLED.equals(key)) return transparentEnabled;
-        if (SettingsKeys.POWER_TAKEOVER.equals(key)) return powerTakeover;
-        if (SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT.equals(key)) return disableLockscreenTimeout;
-        if (SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM.equals(key)) return disableLockscreenAutoDim;
-        return false;
     }
 
     private void setLocalValue(String key, boolean value) {
         if (SettingsKeys.ENABLED.equals(key)) transparentEnabled = value;
         else if (SettingsKeys.POWER_TAKEOVER.equals(key)) powerTakeover = value;
-        else if (SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT.equals(key)) disableLockscreenTimeout = value;
-        else if (SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM.equals(key)) disableLockscreenAutoDim = value;
+        else if (SettingsKeys.HIDE_STATUS_ICONS.equals(key)) hideStatusIcons = value;
+        else if (SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT.equals(key)) disableTimeout = value;
+        else if (SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM.equals(key)) disableAutoDim = value;
     }
 
-    private String buildStatusText(String key, boolean value) {
-        if (SettingsKeys.ENABLED.equals(key)) {
-            return value ? "Transparent Lock enabled. Runtime hooks will apply while Keyguard is showing."
-                    : "Transparent Lock disabled. Android lockscreen behavior is normal.";
-        }
-        if (SettingsKeys.POWER_TAKEOVER.equals(key)) {
-            return value ? "Power takeover ON. First press locks; second press uses native screen-off behavior."
-                    : "Power takeover OFF. The Power button uses Android's normal behavior.";
-        }
-        if (SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT.equals(key)) {
-            return value ? "Lockscreen timeout disabled while Transparent Lock is active."
-                    : "Lockscreen timeout uses the Android setting.";
-        }
-        return value ? "Lockscreen inactivity auto-dim disabled while Transparent Lock is active."
-                : "Lockscreen auto-dim uses the Android setting.";
-    }
-
-    private void syncSwitches() {
-        suppressCallbacks = true;
-        transparentSwitch.setChecked(transparentEnabled);
-        powerSwitch.setChecked(powerTakeover);
-        timeoutSwitch.setChecked(disableLockscreenTimeout);
-        autoDimSwitch.setChecked(disableLockscreenAutoDim);
-        suppressCallbacks = false;
+    private String statusSummary() {
+        if (!transparentEnabled) return "Transparent Lock is OFF. Android lockscreen behavior is normal.";
+        return "Transparent Lock is ON · Power takeover=" + powerTakeover
+                + " · Hide status indicators=" + hideStatusIcons
+                + " · Disable timeout=" + disableTimeout
+                + " · Disable auto-dim=" + disableAutoDim;
     }
 
     private void updateControlState() {
-        syncSwitches();
+        suppressCallbacks = true;
+        transparentSwitch.setChecked(transparentEnabled);
+        powerSwitch.setChecked(powerTakeover);
+        hideStatusIconsSwitch.setChecked(hideStatusIcons);
+        disableTimeoutSwitch.setChecked(disableTimeout);
+        disableAutoDimSwitch.setChecked(disableAutoDim);
+        suppressCallbacks = false;
+
         setControlsEnabled(rootAvailable);
+        boolean featureControlsEnabled = rootAvailable && transparentEnabled;
+        setFeatureSwitchEnabled(powerSwitch, featureControlsEnabled);
+        setFeatureSwitchEnabled(hideStatusIconsSwitch, featureControlsEnabled);
+        setFeatureSwitchEnabled(disableTimeoutSwitch, featureControlsEnabled);
+        setFeatureSwitchEnabled(disableAutoDimSwitch, featureControlsEnabled);
+    }
+
+    private void setFeatureSwitchEnabled(Switch control, boolean enabled) {
+        control.setEnabled(enabled);
+        control.setAlpha(enabled ? 1f : 0.45f);
     }
 
     private void setControlsEnabled(boolean enabled) {
         if (transparentSwitch != null) transparentSwitch.setEnabled(enabled);
         if (powerSwitch != null) powerSwitch.setEnabled(enabled && transparentEnabled);
-        if (timeoutSwitch != null) timeoutSwitch.setEnabled(enabled && transparentEnabled);
-        if (autoDimSwitch != null) autoDimSwitch.setEnabled(enabled && transparentEnabled);
-        if (powerSwitch != null) powerSwitch.setAlpha(transparentEnabled ? 1f : 0.45f);
-        if (timeoutSwitch != null) timeoutSwitch.setAlpha(transparentEnabled ? 1f : 0.45f);
-        if (autoDimSwitch != null) autoDimSwitch.setAlpha(transparentEnabled ? 1f : 0.45f);
+        if (hideStatusIconsSwitch != null) hideStatusIconsSwitch.setEnabled(enabled && transparentEnabled);
+        if (disableTimeoutSwitch != null) disableTimeoutSwitch.setEnabled(enabled && transparentEnabled);
+        if (disableAutoDimSwitch != null) disableAutoDimSwitch.setEnabled(enabled && transparentEnabled);
+    }
+
+    private void loadDebugLogs() {
+        if (!rootAvailable) {
+            Toast.makeText(this, "Root access is required to read system logs.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        debugLogText.setText("Loading TransparentLock logcat…");
+        io.execute(() -> {
+            RootShell.Result result = RootShell.readDebugLog();
+            runOnUiThread(() -> {
+                if (!result.isSuccess()) {
+                    lastDebugLog = "Log read failed (exit " + result.exitCode + ")\n" + result.output;
+                } else if (result.output.trim().isEmpty()) {
+                    lastDebugLog = "No TransparentLock messages found. Reproduce the issue, then load the log again.";
+                } else {
+                    lastDebugLog = result.output;
+                }
+                debugLogText.setText(lastDebugLog);
+                Toast.makeText(this, "Debug log loaded", Toast.LENGTH_SHORT).show();
+            });
+        });
+    }
+
+    private void copyDebugLogs() {
+        if (lastDebugLog == null || lastDebugLog.isEmpty()) {
+            Toast.makeText(this, "Load the debug log first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("TransparentLock debug log", lastDebugLog));
+            Toast.makeText(this, "Debug log copied", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private LinearLayout card() {

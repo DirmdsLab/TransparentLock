@@ -15,20 +15,21 @@ final class RuntimeConfig {
     static final class State {
         final boolean enabled;
         final boolean powerTakeover;
+        final boolean hideStatusIcons;
         final boolean disableLockscreenTimeout;
         final boolean disableLockscreenAutoDim;
 
-        State(boolean enabled, boolean powerTakeover,
-                boolean disableLockscreenTimeout, boolean disableLockscreenAutoDim) {
+        State(boolean enabled, boolean powerTakeover, boolean hideStatusIcons,
+              boolean disableLockscreenTimeout, boolean disableLockscreenAutoDim) {
             this.enabled = enabled;
             this.powerTakeover = powerTakeover;
+            this.hideStatusIcons = hideStatusIcons;
             this.disableLockscreenTimeout = disableLockscreenTimeout;
             this.disableLockscreenAutoDim = disableLockscreenAutoDim;
         }
     }
 
-    // The two lockscreen-preservation settings default to ON for an existing install.
-    private static volatile State cached = new State(false, false, true, true);
+    private static volatile State cached = new State(false, false, true, false, false);
     private static volatile boolean observerRegistered;
     private static ContentObserver observer;
 
@@ -57,14 +58,11 @@ final class RuntimeConfig {
                     }
                 };
                 ContentResolver resolver = context.getContentResolver();
-                resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.ENABLED),
-                        false, observer);
-                resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.POWER_TAKEOVER),
-                        false, observer);
-                resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT),
-                        false, observer);
-                resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM),
-                        false, observer);
+                resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.ENABLED), false, observer);
+                resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.POWER_TAKEOVER), false, observer);
+                resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.HIDE_STATUS_ICONS), false, observer);
+                resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT), false, observer);
+                resolver.registerContentObserver(Settings.Global.getUriFor(SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM), false, observer);
                 observerRegistered = true;
                 Log.i(TAG, "Settings observer registered in " + context.getPackageName());
             } catch (Throwable error) {
@@ -84,32 +82,37 @@ final class RuntimeConfig {
             ContentResolver resolver = context.getContentResolver();
             boolean enabled = Settings.Global.getInt(resolver, SettingsKeys.ENABLED, 0) == 1;
             boolean power = Settings.Global.getInt(resolver, SettingsKeys.POWER_TAKEOVER, 0) == 1;
-            boolean disableTimeout = Settings.Global.getInt(
-                    resolver, SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT, 1) == 1;
-            boolean disableAutoDim = Settings.Global.getInt(
-                    resolver, SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM, 1) == 1;
+            // Hide status-bar indicators by default in Transparent Lock, as requested.
+            boolean hideIcons = Settings.Global.getInt(resolver, SettingsKeys.HIDE_STATUS_ICONS, 1) == 1;
+            boolean disableTimeout = Settings.Global.getInt(resolver, SettingsKeys.DISABLE_LOCKSCREEN_TIMEOUT, 0) == 1;
+            boolean disableAutoDim = Settings.Global.getInt(resolver, SettingsKeys.DISABLE_LOCKSCREEN_AUTO_DIM, 0) == 1;
 
             State previous = cached;
-            State next = new State(enabled, enabled && power, disableTimeout, disableAutoDim);
+            State next = new State(enabled, enabled && power, hideIcons,
+                    enabled && disableTimeout, enabled && disableAutoDim);
             cached = next;
-            if (previous.enabled != next.enabled
-                    || previous.powerTakeover != next.powerTakeover
-                    || previous.disableLockscreenTimeout != next.disableLockscreenTimeout
-                    || previous.disableLockscreenAutoDim != next.disableLockscreenAutoDim) {
-                Log.i(TAG, "Config changed enabled=" + next.enabled
+            if (!same(previous, next)) {
+                Log.i(TAG, "CONFIG_CHANGED enabled=" + next.enabled
                         + " powerTakeover=" + next.powerTakeover
+                        + " hideStatusIcons=" + next.hideStatusIcons
                         + " disableLockscreenTimeout=" + next.disableLockscreenTimeout
                         + " disableLockscreenAutoDim=" + next.disableLockscreenAutoDim
                         + " processContext=" + context.getPackageName());
             }
             if (observerRegistered) SystemUiDecorationController.onConfigChanged();
-            PowerContinuityController.onConfigChanged();
         } catch (Throwable error) {
-            cached = new State(false, false, true, true);
-            Log.e(TAG, "Could not read TransparentLock settings; using OFF", error);
+            cached = new State(false, false, true, false, false);
+            Log.e(TAG, "Could not read TransparentLock settings; using safe OFF state", error);
             if (observerRegistered) SystemUiDecorationController.onConfigChanged();
-            PowerContinuityController.onConfigChanged();
         }
+    }
+
+    private static boolean same(State a, State b) {
+        return a.enabled == b.enabled
+                && a.powerTakeover == b.powerTakeover
+                && a.hideStatusIcons == b.hideStatusIcons
+                && a.disableLockscreenTimeout == b.disableLockscreenTimeout
+                && a.disableLockscreenAutoDim == b.disableLockscreenAutoDim;
     }
 
     static State state() {
@@ -119,6 +122,7 @@ final class RuntimeConfig {
 
     static boolean enabled() { return state().enabled; }
     static boolean powerTakeover() { return state().powerTakeover; }
+    static boolean hideStatusIcons() { return state().hideStatusIcons; }
     static boolean disableLockscreenTimeout() { return state().disableLockscreenTimeout; }
     static boolean disableLockscreenAutoDim() { return state().disableLockscreenAutoDim; }
 
