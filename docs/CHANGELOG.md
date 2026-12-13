@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.4.7 — targeted date and top status-bar drawing fix
+
+- Rebased on v0.4.6 to retain its smoother behavior and existing power/media handling.
+- Added a narrow `ViewGroup.dispatchDraw(Canvas)` fallback for `PhoneStatusBarView` and `KeyguardStatusBarView`, plus the lockscreen `FlexClockViewGroup`; suppressing only their child visuals while preserving the root touch path for Quick Settings swipe-down.
+- Added targeted `TextView.setText(CharSequence)` hooks so a Keyguard date view is hidden again after SystemUI updates its date text; the existing direct date-view lifecycle hook remains in place. No global per-frame TextView drawing hook is installed.
+- Added cached `KeyguardManager.isKeyguardLocked()` as a fallback for the decoration gate; it is refreshed only on status-bar/keyguard/config/root lifecycle events.
+- Added `VISUAL_DRAW_SUPPRESSED`, `DATE_VIEW_CANDIDATE`, and `KEYGUARD_MANAGER_STATE` diagnostics.
+- No navigation bar/gesture pill changes, no global alpha hook, no PowerManager sleep/wake hooks, no new wake lock, and no periodic polling.
+- Package remains `uwu.chitoge.systemuimods`; versionCode 13.
+
+
 ## v0.4.4
 
 - Master Transparent Lock is now a per-boot opt-in. `Settings.Global.boot_count` is compared with a stored marker; on a new boot the master `ENABLED` key is reset to `0`. Power takeover and appearance preferences remain persistent.
@@ -56,3 +67,14 @@
 - Added an in-app debug log reader and copy-to-clipboard action for the `TransparentLock` logcat tag.
 - Added config, power, view-hide/restore and Keyguard-root diagnostics.
 - Did not add partial wake locks or new PowerManagerService timeout/dim/sleep hooks.
+
+
+## v0.4.6 — targeted top-bar and date fix
+
+- Rebased on the previously smoother v0.4.4 source; does not include v0.4.5's broad alpha masking.
+- Removed the global `View.setAlpha` hook and all NavigationHandle alpha changes.
+- The bottom white home/gesture indicator is not modified.
+- Added the device-confirmed `VariableDateView` view and `VariableDateViewController.onViewAttached` lifecycle targets.
+- Reapplies KeyguardStatusBarView hiding after its `updateVisibilities()` and controller `updateViewState()` calls.
+- Keeps PhoneStatusBarView/StatusBarWindowView roots and Quick Settings swipe-down intact.
+- Renamed the appearance switch to `Hide Top Status Bar Icons`.

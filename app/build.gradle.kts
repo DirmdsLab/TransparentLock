@@ -19,8 +19,8 @@ android {
         applicationId = "uwu.chitoge.systemuimods"
         minSdk = 29
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.4.4"
+        versionCode = 13
+        versionName = "0.4.7"
     }
 
     compileOptions {

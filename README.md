@@ -1,9 +1,9 @@
-# TransparentLock v0.4.4
+# TransparentLock v0.4.7
 
 Android 16 / Vector / LibXposed API 102 module for Infinix X1101B. The project builds one Control APK and hooks `system_server` plus `com.android.systemui`. It does not patch `services.jar` or `SystemUI.apk`.
 
 - Application ID: `uwu.chitoge.systemuimods`
-- Version: `0.4.4` (versionCode 10)
+- Version: `0.4.7` (versionCode 13)
 - Target device guard: X1101B, Android API 35 or newer
 - Module entrypoint: `uwu.chitoge.systemuimods.TransparentLockModule`
 - Vector scopes: `system`, `com.android.systemui`
@@ -14,23 +14,23 @@ Android 16 / Vector / LibXposed API 102 module for Infinix X1101B. The project b
 |---|---:|---|
 | Transparent Lock | OFF after every reboot | Per-boot master switch. It is cleared on each new boot and must be manually turned ON after startup. OFF leaves Android's normal lockscreen behavior. |
 | Take Over Power Button | OFF | First short press while unlocked requests Keyguard without sleeping the display. A later press while locked delegates to native Android `powerPress`. |
-| Hide Status & Navigation Indicators | ON | Hides carrier, clock/date, signal, Wi-Fi, battery, privacy, notification icons and the navigation gesture pill visually. Status-bar swipe-down and navigation gestures remain active. |
+| Hide Top Status Bar Icons | ON | Hides the top carrier/status row and lockscreen date while Transparent Lock is active. The bottom white home/gesture indicator is untouched. |
 | Disable Lockscreen Timeout | ON (new install) | Applies `View.setKeepScreenOn(true)` to the Keyguard root and StatusBarWindowView while Transparent Lock is visible. |
 | Disable Lockscreen Auto-Dim | ON (new install) | Uses the same window-level keep-awake behavior. Android does not expose a safe independent per-window switch for idle dim on this target; these controls can overlap. |
 
 ## 2. Visual behavior
 
-The target SystemUI classes were confirmed in the supplied `SystemUI.apk`. v0.4.4 uses concrete view roots, lifecycle rescans and an explicit settings-change signal instead of relying only on a one-time visibility pass:
+The target SystemUI classes were confirmed in the supplied `SystemUI.apk`. v0.4.6 uses concrete view roots, lifecycle rescans and an explicit settings-change signal instead of relying only on a one-time visibility pass:
 
 - `PhoneStatusBarView`: hide the `status_bar_contents` visual container and its visual descendants while preserving the `PhoneStatusBarView` root and swipe-down handler.
-- `KeyguardStatusBarView`: hide the complete `keyguard_header` carrier/status-indicator header when Hide Status & Navigation Indicators is enabled.
-- `NavigationBarView` / `NavigationHandle`: alpha-hide only the gesture pill. The navigation bar root and gesture input remain active; the pill View is not made INVISIBLE.
-- `FlexClockViewGroup`, `FlexClockTextView`, `DigitalClockTextView`: hide the Android 16 lockscreen clock/date views. `FlexClockViewGroup.setVisibility(int)` is hooked directly because this class overrides the base View method.
+- `KeyguardStatusBarView`: hide the complete `keyguard_header` carrier/status-indicator header when Hide Top Status Bar Icons is enabled; reapply after `updateVisibilities()` and controller `updateViewState()`.
+- `VariableDateView` / `VariableDateViewController`: hide the lockscreen date view on attach and measure, using the exact class found in the supplied SystemUI DEX.
+- `FlexClockViewGroup`, `FlexClockTextView`, `DigitalClockTextView`: hide the Android 16 lockscreen clock. `VariableDateView` and `VariableDateViewController` are handled as the separate lockscreen date view. `FlexClockViewGroup.setVisibility(int)` is hooked directly because this class overrides the base View method.
 - `KeyguardIndicationArea` and `KeyguardIndicationTextView`: hide charging text, battery percentage/ETA and owner indication.
 - `HeadsUpStatusBarView`, `ExpandableNotificationRow` and `NotificationStackScrollLayout`: hide Heads-up banners and the Keyguard notification list while Transparent Lock is active, including USB debugging and Download Manager notifications.
 - `WirelessChargingView`: hide the wireless charging animation view.
 
-The `PhoneStatusBarView`, `StatusBarWindowView` and `NavigationBarView` roots are not hidden. Quick Settings swipe-down, navigation gestures, swipe-up authentication and the original PIN/password/pattern bouncer are intentionally preserved. The navigation gesture pill is hidden visually by the same Hide Status & Navigation Indicators switch. Notification cards are hidden; Quick Settings remains available.
+The `PhoneStatusBarView` and `StatusBarWindowView` roots are not hidden. Quick Settings swipe-down and swipe-up authentication are intentionally preserved. The bottom white home/gesture indicator is not hooked, alpha-masked or hidden. Notification cards are hidden; Quick Settings remains available.
 
 Application-rendered content is not altered. If a clock/date is part of the launcher or another app's own UI rather than the Android Keyguard, SystemUI cannot safely hide that app-owned widget without changing the background app itself.
 
@@ -131,14 +131,14 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 2. Manually enable Transparent Lock and confirm it applies immediately without a second toggle.
 3. Confirm Transparent Lock OFF restores normal Android lockscreen behavior.
 4. Confirm the background app remains visible.
-5. Confirm carrier, signal, battery, status icons, lockscreen clock/date, notifications and the navigation gesture pill disappear visually.
-6. Confirm clock/date and charging estimate disappear.
+5. Turn ON Hide Top Status Bar Icons and confirm the top carrier/signal/battery row and lockscreen date disappear. Confirm the bottom white home/gesture indicator remains unchanged.
+6. Confirm the lockscreen date and charging estimate disappear.
 7. Swipe down and confirm Quick Settings remains usable.
 8. Press Power to lock, press again to turn the display off, then press again to wake it.
 9. Test media/app continuation while the physical display is off.
 10. Swipe up and confirm native PIN/password/pattern authentication.
 
-If a target still appears, send the Control App Debug log. v0.4.4 records `BOOT_SESSION_RESET`, `CONFIG_OBSERVER_REGISTERED`, `CONFIG_BROADCAST_RECEIVED`, `CONFIG_SNAPSHOT`, `DECORATION_GATE`, `DECORATION_REFRESH`, `TARGET_VIEW_HIDDEN` and `NAV_HANDLE_VISUAL_HIDDEN`.
+If a target still appears, send the Control App Debug log. v0.4.6 records `BOOT_SESSION_RESET`, `CONFIG_OBSERVER_REGISTERED`, `CONFIG_BROADCAST_RECEIVED`, `CONFIG_SNAPSHOT`, `DECORATION_GATE`, `DECORATION_REFRESH`, `TARGET_VIEW_HIDDEN`, `DIRECT_TARGET_VIEW`, `KEYGUARD_STATUS_BAR_REFRESH` and `CONTROLLER_REFRESH_HOOK_INSTALLED`.
 
 ## 9. Known limitations
 
@@ -171,3 +171,13 @@ TransparentLock/
 └── build.sh
 ```
 
+
+
+## v0.4.6 scope
+
+This revision returns to the v0.4.4 implementation and limits new behavior to the top status-bar visuals and lockscreen date. The bottom white home/gesture indicator is intentionally untouched. It does not include the broad alpha pass from v0.4.5. Enable `Hide Top Status Bar Icons` together with Transparent Lock. Quick Settings swipe-down remains handled by the original PhoneStatusBarView root.
+
+
+## v0.4.7 visual fix details
+
+The top status bar is hidden at the draw stage only for `PhoneStatusBarView`, `KeyguardStatusBarView`, and the lockscreen `FlexClockViewGroup`, while their root/touch handlers remain active. The date target is handled by the existing view lifecycle/visibility hooks plus `TextView.setText` update hooks, so the controller hides the date after SystemUI populates or refreshes it. The lockscreen `FlexClockViewGroup` is also targeted at its own draw stage. No per-frame global TextView draw hook is installed.

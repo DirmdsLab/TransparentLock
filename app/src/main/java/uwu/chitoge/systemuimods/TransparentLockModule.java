@@ -1,11 +1,13 @@
 package uwu.chitoge.systemuimods;
 
 import android.content.Intent;
+import android.graphics.Canvas;
 import android.os.Binder;
 import android.os.Process;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.TextView;
 
 import io.github.libxposed.api.XposedInterface.ExceptionMode;
 import io.github.libxposed.api.XposedModule;
@@ -350,6 +352,7 @@ public final class TransparentLockModule extends XposedModule {
 
         installSystemUiStateHooks(loader);
         installSystemUiBlankingHooks(loader);
+        installTargetedVisualDrawHooks();
         installSystemUiBlurHooks(loader);
         installScrimViewHook(loader);
         installLegacyScrimControllerHook(loader);
@@ -433,28 +436,6 @@ public final class TransparentLockModule extends XposedModule {
             }
         } catch (Throwable error) {
             Log.w(TAG, "View.setVisibility blanking hook failed", error);
-        }
-
-        try {
-            Method setAlpha = Reflect.findMethod(View.class, "setAlpha", float.class);
-            if (setAlpha != null) {
-                deoptimize(setAlpha);
-                hook(setAlpha).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                    View view = (View) chain.getThisObject();
-                    float requested = ((Number) chain.getArg(0)).floatValue();
-                    float filtered = SystemUiDecorationController.filterAlpha(view, requested);
-                    if (Float.compare(filtered, requested) != 0) {
-                        return chain.proceed(new Object[]{filtered});
-                    }
-                    return chain.proceed();
-                });
-                installed++;
-                Log.i(TAG, "VIEW_SET_ALPHA_HOOK_INSTALLED");
-            } else {
-                Log.w(TAG, "VIEW_SET_ALPHA_HOOK_NOT_FOUND");
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "View.setAlpha visual navigation-handle hook failed", error);
         }
 
         try {
@@ -604,14 +585,11 @@ public final class TransparentLockModule extends XposedModule {
         String[] targets = {
                 "com.android.systemui.statusbar.phone.PhoneStatusBarView",
                 "com.android.systemui.statusbar.phone.KeyguardStatusBarView",
-                "com.android.systemui.navigationbar.views.NavigationBarView",
-                "com.android.systemui.navigationbar.NavigationBarInflaterView",
-                "com.android.systemui.navigationbar.gestural.NavigationHandle",
-                "com.android.systemui.navigationbar.gestural.QuickswitchOrientedNavHandle",
                 "com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout",
                 "com.android.systemui.shared.clocks.view.FlexClockViewGroup",
                 "com.android.systemui.shared.clocks.view.FlexClockTextView",
                 "com.android.systemui.customization.clocks.view.DigitalClockTextView",
+                "com.android.systemui.statusbar.policy.VariableDateView",
                 "com.android.systemui.keyguard.ui.view.KeyguardIndicationArea",
                 "com.android.systemui.statusbar.phone.KeyguardIndicationTextView",
                 "com.android.systemui.statusbar.HeadsUpStatusBarView",
@@ -636,9 +614,14 @@ public final class TransparentLockModule extends XposedModule {
                             || "onFinishInflate".equals(methodName)) && params.length == 0;
                     lifecycle |= "onLayout".equals(methodName) && params.length == 5
                             && params[0] == boolean.class;
+                    lifecycle |= "updateVisibilities".equals(methodName) && params.length == 0;
                     lifecycle |= "onMeasure".equals(methodName) && params.length == 2
                             && params[0] == int.class && params[1] == int.class;
-                    if (!visibility && !lifecycle) continue;
+                    boolean draw = "onDraw".equals(methodName) && params.length == 1
+                            && Canvas.class.isAssignableFrom(params[0]);
+                    boolean dispatchDraw = "dispatchDraw".equals(methodName) && params.length == 1
+                            && Canvas.class.isAssignableFrom(params[0]);
+                    if (!visibility && !lifecycle && !draw && !dispatchDraw) continue;
                     try {
                         method.setAccessible(true);
                         deoptimize(method);
@@ -654,6 +637,21 @@ public final class TransparentLockModule extends XposedModule {
                                 } finally {
                                     SystemUiDecorationController.endVisibilityPassThrough(previous);
                                 }
+                            });
+                        } else if (draw || dispatchDraw) {
+                            hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                                View view = (View) chain.getThisObject();
+                                if (draw && (SystemUiDecorationController.shouldSuppressDateDrawing(view)
+                                        || SystemUiDecorationController.shouldSuppressClockDrawing(view))) {
+                                    SystemUiDecorationController.logDrawSuppressed(view, name + ".onDraw");
+                                    return null;
+                                }
+                                if (dispatchDraw && view instanceof ViewGroup
+                                        && SystemUiDecorationController.shouldSuppressDecorativeGroupChildren((ViewGroup) view)) {
+                                    SystemUiDecorationController.logDrawSuppressed(view, name + ".dispatchDraw");
+                                    return null;
+                                }
+                                return chain.proceed();
                             });
                         } else {
                             hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
@@ -678,6 +676,36 @@ public final class TransparentLockModule extends XposedModule {
         }
     }
 
+    private void hookControllerViewRefresh(ClassLoader loader, String className, String methodName) {
+        try {
+            Class<?> controller = Class.forName(className, false, loader);
+            Method refresh = Reflect.findMethod(controller, methodName, 0);
+            if (refresh == null) {
+                Log.w(TAG, "CONTROLLER_REFRESH_HOOK_NOT_FOUND class=" + className
+                        + " method=" + methodName);
+                return;
+            }
+            deoptimize(refresh);
+            hook(refresh).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object result = chain.proceed();
+                Object view = Reflect.getField(chain.getThisObject(), "mView");
+                if (view instanceof View) {
+                    SystemUiDecorationController.onExplicitViewLifecycle(
+                            (View) view, className, methodName);
+                } else {
+                    Log.w(TAG, "CONTROLLER_REFRESH_VIEW_NOT_RESOLVED class=" + className
+                            + " method=" + methodName);
+                }
+                return result;
+            });
+            Log.i(TAG, "CONTROLLER_REFRESH_HOOK_INSTALLED class=" + className
+                    + " method=" + methodName);
+        } catch (Throwable error) {
+            Log.w(TAG, "CONTROLLER_REFRESH_HOOK_UNAVAILABLE class=" + className
+                    + " method=" + methodName, error);
+        }
+    }
+
     private void installBinderRootRefreshHooks(ClassLoader loader) {
         hookControllerViewAttached(loader,
                 "com.android.systemui.statusbar.phone.PhoneStatusBarViewController");
@@ -685,6 +713,10 @@ public final class TransparentLockModule extends XposedModule {
                 "com.android.systemui.statusbar.phone.KeyguardStatusBarViewController");
         hookControllerViewAttached(loader,
                 "com.android.systemui.statusbar.phone.HeadsUpAppearanceController");
+        hookControllerViewAttached(loader,
+                "com.android.systemui.statusbar.policy.VariableDateViewController");
+        hookControllerViewRefresh(loader,
+                "com.android.systemui.statusbar.phone.KeyguardStatusBarViewController", "updateViewState");
 
         try {
             Class<?> binder = Class.forName(
@@ -742,6 +774,58 @@ public final class TransparentLockModule extends XposedModule {
             }
         }
         Log.i(TAG, "BINDER_VIEW_ARGUMENT_SCAN source=" + source + " views=" + count);
+    }
+
+    /**
+     * Targeted draw suppression is a final visual-only fallback for the exact
+     * SystemUI roots identified in the supplied device hierarchy. It does not
+     * change visibility, alpha, touch handlers, navigation or Quick Settings.
+     */
+    private void installTargetedVisualDrawHooks() {
+        try {
+            Method dispatchDraw = Reflect.findMethod(ViewGroup.class, "dispatchDraw", Canvas.class);
+            if (dispatchDraw != null) {
+                deoptimize(dispatchDraw);
+                hook(dispatchDraw).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    ViewGroup group = (ViewGroup) chain.getThisObject();
+                    if (SystemUiDecorationController.shouldSuppressDecorativeGroupChildren(group)) {
+                        SystemUiDecorationController.logDrawSuppressed(group, "ViewGroup.dispatchDraw");
+                        return null;
+                    }
+                    return chain.proceed();
+                });
+                Log.i(TAG, "TARGETED_DRAW_HOOK_INSTALLED method=ViewGroup.dispatchDraw targets=PhoneStatusBarView,KeyguardStatusBarView");
+            } else {
+                Log.w(TAG, "TARGETED_DRAW_HOOK_NOT_FOUND method=ViewGroup.dispatchDraw");
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "TARGETED_STATUS_BAR_DRAW_HOOK_FAILED", error);
+        }
+
+        hookDateTextUpdate(Reflect.findMethod(TextView.class, "setText", CharSequence.class),
+                "TextView.setText(CharSequence)");
+        hookDateTextUpdate(Reflect.findMethod(TextView.class, "setText",
+                CharSequence.class, TextView.BufferType.class),
+                "TextView.setText(CharSequence,BufferType)");
+    }
+
+    private void hookDateTextUpdate(Method method, String signature) {
+        if (method == null) {
+            Log.w(TAG, "DATE_TEXT_UPDATE_HOOK_NOT_FOUND method=" + signature);
+            return;
+        }
+        try {
+            deoptimize(method);
+            hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object result = chain.proceed();
+                View view = (View) chain.getThisObject();
+                SystemUiDecorationController.onDateTextUpdated(view, signature);
+                return result;
+            });
+            Log.i(TAG, "DATE_TEXT_UPDATE_HOOK_INSTALLED method=" + signature);
+        } catch (Throwable error) {
+            Log.w(TAG, "DATE_TEXT_UPDATE_HOOK_FAILED method=" + signature, error);
+        }
     }
 
     private void installSystemUiBlurHooks(ClassLoader loader) {

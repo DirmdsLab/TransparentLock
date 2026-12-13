@@ -70,3 +70,28 @@ The master `Transparent Lock` preference is now a per-boot opt-in. `BootSessionM
 `RuntimeConfig` observes the complete `Settings.Global.CONTENT_URI` and registers two dynamic receivers in the SystemUI process: a targeted configuration-refresh action and `BOOT_COMPLETED`. `RootShell.writeBoolean` verifies the settings write and sends the targeted refresh broadcast to `com.android.systemui`. This is intended to make manual ON/OFF changes apply immediately rather than requiring a second toggle. Logs include `BOOT_SESSION_RESET`, `CONFIG_OBSERVER_REGISTERED`, `CONFIG_BROADCAST_RECEIVED`, `CONFIG_SNAPSHOT`, and `CONFIG_REFRESH_APPLY`.
 
 `SystemUiDecorationController` no longer clears its Keyguard state solely because `StatusBarState` changes to SHADE. `KeyguardStateControllerImpl.isShowing()` is hooked as the authoritative Keyguard visibility signal. The navigation gesture handle is alpha-hidden rather than set INVISIBLE so its View/input path remains intact.
+
+
+## v0.4.6 targeted changes
+
+This build is based on the v0.4.4 project. It removes the global View.setAlpha hook and does not hook or modify NavigationHandle/NavigationBarView. The bottom white home/gesture indicator is intentionally left alone.
+
+The added date targets are `com.android.systemui.statusbar.policy.VariableDateView` and its `VariableDateViewController.onViewAttached` lifecycle. `KeyguardStatusBarView.updateVisibilities()` and `KeyguardStatusBarViewController.updateViewState()` trigger a targeted refresh so the top carrier/signal/battery row is hidden again if SystemUI re-shows it. The existing PhoneStatusBarView touch root remains visible; its visual content is hidden using the existing v0.4.4 visibility path, preserving swipe-down Quick Settings.
+
+No broad alpha masking, no NavigationHandle manipulation, no new PowerManager hooks, and no changes to media keep-alive behavior are included.
+
+
+## v0.4.7 targeted visual suppression
+
+The supplied device hierarchy showed `PhoneStatusBarView` and `KeyguardStatusBarView` roots with their content still visible in the previous diagnostic capture. v0.4.7 adds a narrowly filtered draw-stage fallback: `ViewGroup.dispatchDraw(Canvas)` is skipped only when the target instance is exactly `PhoneStatusBarView` or `KeyguardStatusBarView`, the master Transparent Lock switch is active, Keyguard is showing, and Hide Top Status Bar Icons is enabled. The root views remain visible and their touch handlers are not changed, so the status-bar swipe-down path remains available. Quick Settings panel views are not targets.
+
+The date fix uses the existing view-visibility target plus targeted `TextView.setText(CharSequence)` and `TextView.setText(CharSequence, BufferType)` callbacks. When a Keyguard-owned date TextView receives its date text, the callback re-runs the narrow visibility decision and hides that view. No global per-frame TextView draw hook is installed.
+
+The decoration gate now also caches `KeyguardManager.isKeyguardLocked()` as a fallback if StatusBarState changes to SHADE while Keyguard is still locked. The query is refreshed on status-bar/keyguard/config and target-root events, not on every draw frame.
+
+The implementation deliberately does not hook NavigationBarView, NavigationHandle, View.setAlpha globally, PowerManagerService sleep/wake internals, or add polling. The bottom white launcher/home indicator remains untouched. Runtime behavior still requires device testing; the draw hooks are a targeted fallback, not a guarantee until confirmed by `VISUAL_DRAW_SUPPRESSED` and screenshot evidence.
+
+
+### SystemUI DEX method-shape confirmation
+
+The supplied `SystemUI.apk` DEX metadata was inspected for the exact target classes. `VariableDateView` extends `android.widget.TextView` and declares `onMeasure` but does not declare `onDraw`; therefore the date refresh hook is placed on `TextView.setText` (and the existing view lifecycle/visibility path), rather than relying on a nonexistent `VariableDateView.onDraw`. `PhoneStatusBarView` extends `FrameLayout` and does not declare `dispatchDraw`, so the narrow fallback hooks the inherited `ViewGroup.dispatchDraw`. `KeyguardStatusBarView` extends `RelativeLayout`. `FlexClockViewGroup` extends `ViewGroup` and declares `onDraw`, so its direct `onDraw` plus inherited child dispatch are suppressed only while the transparent Keyguard gate is active.

@@ -1,10 +1,12 @@
 package uwu.chitoge.systemuimods;
 
+import android.app.KeyguardManager;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.widget.TextView;
 import android.util.Log;
 
 import java.util.ArrayList;
@@ -14,11 +16,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.regex.Pattern;
 
 /**
- * Hides Keyguard decorations, status-bar visuals, and the navigation gesture pill.
- * PhoneStatusBarView, StatusBarWindowView and NavigationBarView roots stay visible:
- * swipe-down Quick Settings and navigation gesture input are not disabled.
+ * Hides Keyguard decorations and top status-bar visuals while preserving the
+ * PhoneStatusBarView touch root for Quick Settings swipe-down. Navigation UI is
+ * deliberately untouched; the bottom launcher/home indicator is not modified.
  */
 final class SystemUiDecorationController {
     private static final String TAG = "TransparentLock";
@@ -141,8 +144,6 @@ final class SystemUiDecorationController {
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<View, Drawable> ORIGINAL_STATUS_BAR_BACKGROUNDS =
             Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<View, Float> ORIGINAL_ALPHA =
-            Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<View> SCAN_ROOTS =
             Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<View> STATUS_BAR_ROOTS =
@@ -151,17 +152,22 @@ final class SystemUiDecorationController {
             Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<View> HIDDEN_VIEWS_LOGGED =
             Collections.newSetFromMap(new WeakHashMap<>());
-    private static final Set<View> NAV_HANDLE_LOGGED =
-            Collections.newSetFromMap(new WeakHashMap<>());
 
     private static volatile int statusBarState = -1;
     private static volatile boolean keyguardShowing;
+    private static volatile boolean keyguardManagerLocked;
+    private static final Pattern ENGLISH_DATE_PATTERN = Pattern.compile(
+            "(?i)^(?:mon|tue|wed|thu|fri|sat|sun)(?:day)?[,]?\\s+"
+                    + "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\s+"
+                    + "\\d{1,2}(?:,?\\s+\\d{4})?$"
+    );
+    private static final Set<View> DRAW_SUPPRESSION_LOGGED =
+            Collections.newSetFromMap(new WeakHashMap<>());
     private static final ThreadLocal<Boolean> internalVisibilityChange =
-            ThreadLocal.withInitial(() -> false);
-    private static final ThreadLocal<Boolean> internalAlphaChange =
             ThreadLocal.withInitial(() -> false);
 
     static void onStatusBarStateChanged(int state) {
+        refreshKeyguardManagerState("status_bar_state");
         int previous = statusBarState;
         statusBarState = state;
         // Do not infer that Keyguard is gone merely because the shade state changes.
@@ -173,8 +179,8 @@ final class SystemUiDecorationController {
     }
 
     static void onKeyguardShowingChanged(boolean showing) {
-        if (keyguardShowing == showing) return;
         keyguardShowing = showing;
+        refreshKeyguardManagerState("keyguard_showing");
         Log.i(TAG, "KEYGUARD_SHOWING authoritative=" + showing);
         logDecorationGate("keyguard_showing");
         refreshAll();
@@ -183,7 +189,8 @@ final class SystemUiDecorationController {
 
     static boolean shouldBlank() {
         int state = statusBarState;
-        boolean lockedUi = state == STATE_KEYGUARD || state == STATE_SHADE_LOCKED || keyguardShowing;
+        boolean lockedUi = state == STATE_KEYGUARD || state == STATE_SHADE_LOCKED
+                || keyguardShowing || keyguardManagerLocked;
         boolean enabled = RuntimeConfig.enabled();
         return enabled && lockedUi;
     }
@@ -191,19 +198,22 @@ final class SystemUiDecorationController {
     private static void logDecorationGate(String reason) {
         RuntimeConfig.State config = RuntimeConfig.state();
         int state = statusBarState;
-        boolean lockedUi = state == STATE_KEYGUARD || state == STATE_SHADE_LOCKED || keyguardShowing;
+        boolean lockedUi = state == STATE_KEYGUARD || state == STATE_SHADE_LOCKED
+                || keyguardShowing || keyguardManagerLocked;
         Log.i(TAG, "DECORATION_GATE reason=" + reason
                 + " enabled=" + config.enabled
                 + " hideStatusBarContent=" + config.hideStatusIcons
                 + " statusBarState=" + state
                 + " keyguardShowing=" + keyguardShowing
+                + " keyguardManagerLocked=" + keyguardManagerLocked
                 + " lockedUi=" + lockedUi
                 + " shouldBlank=" + (config.enabled && lockedUi));
     }
 
     static boolean isKeyguardUiShowing() {
         int state = statusBarState;
-        return keyguardShowing || state == STATE_KEYGUARD || state == STATE_SHADE_LOCKED;
+        return keyguardShowing || keyguardManagerLocked
+                || state == STATE_KEYGUARD || state == STATE_SHADE_LOCKED;
     }
 
     private static boolean shouldHideStatusBarContent() {
@@ -215,8 +225,104 @@ final class SystemUiDecorationController {
                 || RuntimeConfig.disableLockscreenAutoDim());
     }
 
+    private static boolean isDateDecoration(View view) {
+        if (view == null) return false;
+        String className = view.getClass().getName().toLowerCase(Locale.ROOT);
+        String simpleName = view.getClass().getSimpleName().toLowerCase(Locale.ROOT);
+        String id = resourceEntryName(view);
+        if (className.contains("variabledateview") || className.contains("dateview")
+                || simpleName.equals("dateview") || simpleName.equals("variabledateview")) {
+            return true;
+        }
+        if (id != null && (id.equals("date_view") || id.equals("date_text")
+                || id.equals("keyguard_date") || id.equals("keyguard_date_view")
+                || id.equals("keyguard_date_text") || id.equals("clock_date")
+                || id.equals("date"))) {
+            return true;
+        }
+        return hasKeyguardAncestor(view) && isDateText(view);
+    }
+
+    private static boolean hasKeyguardAncestor(View view) {
+        View current = view;
+        for (int depth = 0; current != null && depth < 32; depth++) {
+            String name = current.getClass().getName().toLowerCase(Locale.ROOT);
+            if (name.contains("keyguard") || name.contains("flexclock")
+                    || name.contains("variabledateview") || name.contains("quickstatusbarheader")) return true;
+            ViewParent parent = current.getParent();
+            current = parent instanceof View ? (View) parent : null;
+        }
+        return false;
+    }
+
+    private static boolean isDateText(View view) {
+        if (!(view instanceof TextView)) return false;
+        try {
+            CharSequence value = ((TextView) view).getText();
+            if (value == null) return false;
+            String text = value.toString().trim();
+            return text.length() <= 48 && ENGLISH_DATE_PATTERN.matcher(text).matches();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static boolean shouldSuppressDateDrawing(View view) {
+        return shouldBlank() && view != null && isDateDecoration(view);
+    }
+
+    static boolean shouldSuppressClockDrawing(View view) {
+        return shouldBlank() && view != null
+                && view.getClass().getName().toLowerCase(Locale.ROOT).contains("flexclockviewgroup");
+    }
+
+    static boolean shouldSuppressDecorativeGroupChildren(ViewGroup group) {
+        if (group == null) return false;
+        if (isPhoneStatusBarRoot(group) || isKeyguardStatusBarRoot(group)) {
+            return shouldHideStatusBarContent();
+        }
+        return shouldSuppressClockDrawing(group);
+    }
+
+    static boolean shouldHideDateTextView(View view) {
+        return shouldBlank() && view != null && isDateDecoration(view);
+    }
+
+    static void onDateTextUpdated(View view, String source) {
+        if (!shouldHideDateTextView(view)) return;
+        Log.i(TAG, "DATE_TEXT_UPDATE_MATCH source=" + source + " " + describe(view));
+        onViewAdded(view);
+    }
+
+    static void logDrawSuppressed(View view, String method) {
+        if (view == null) return;
+        synchronized (DRAW_SUPPRESSION_LOGGED) {
+            if (DRAW_SUPPRESSION_LOGGED.contains(view)) return;
+            DRAW_SUPPRESSION_LOGGED.add(view);
+        }
+        Log.i(TAG, "VISUAL_DRAW_SUPPRESSED method=" + method + " " + describe(view));
+    }
+
+    private static void refreshKeyguardManagerState(String reason) {
+        try {
+            android.content.Context context = RuntimeContext.get();
+            if (context == null) return;
+            Object service = context.getSystemService(android.content.Context.KEYGUARD_SERVICE);
+            if (!(service instanceof KeyguardManager)) return;
+            boolean locked = ((KeyguardManager) service).isKeyguardLocked();
+            boolean changed = keyguardManagerLocked != locked;
+            keyguardManagerLocked = locked;
+            if (changed) {
+                Log.i(TAG, "KEYGUARD_MANAGER_STATE reason=" + reason + " locked=" + locked);
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "KEYGUARD_MANAGER_STATE_READ_FAILED reason=" + reason, error);
+        }
+    }
+
     private static boolean isLockscreenDecoration(View view) {
         if (view == null) return false;
+        if (isDateDecoration(view)) return true;
         if (hasResourceId(view, LOCKSCREEN_DECOR_IDS) || hasResourceIdToken(view, LOCKSCREEN_ID_TOKENS)) {
             return true;
         }
@@ -310,16 +416,11 @@ final class SystemUiDecorationController {
 
     private static boolean isScanRoot(View view) {
         return isPhoneStatusBarRoot(view) || isStatusBarWindowRoot(view)
-                || isNavigationBarRoot(view) || isKeyguardStatusBarRoot(view)
+                || isKeyguardStatusBarRoot(view)
                 || isNotificationStack(view)
                 || view != null && (view.getClass().getName().toLowerCase(Locale.ROOT).contains("flexclockviewgroup")
                 || view.getClass().getName().toLowerCase(Locale.ROOT).contains("keyguardindicationarea")
                 || view.getClass().getName().toLowerCase(Locale.ROOT).contains("headsupstatusbarview"));
-    }
-
-    private static boolean shouldHideNavigationHandle(View view) {
-        return view != null && isNavigationHandle(view)
-                && shouldBlank() && RuntimeConfig.hideStatusIcons();
     }
 
     private static boolean isNavigationBarRoot(View view) {
@@ -328,27 +429,6 @@ final class SystemUiDecorationController {
         return "NavigationBarView".equals(simple)
                 || "NavigationBarFrame".equals(simple)
                 || "NavigationBarInflaterView".equals(simple);
-    }
-
-    private static View findNavigationBarRoot(View view) {
-        View current = view;
-        for (int depth = 0; current != null && depth < 32; depth++) {
-            if (isNavigationBarRoot(current)) return current;
-            ViewParent parent = current.getParent();
-            current = parent instanceof View ? (View) parent : null;
-        }
-        return null;
-    }
-
-    private static boolean isNavigationHandle(View view) {
-        if (view == null) return false;
-        String simple = view.getClass().getSimpleName();
-        String id = resourceEntryName(view);
-        String lower = simple.toLowerCase(Locale.ROOT);
-        return lower.contains("navigationhandle") || lower.contains("navhandle")
-                || (id != null && (id.equals("navigation_handle")
-                || id.equals("navigationbar_gesture_handle")
-                || id.equals("navigation_handle_container")));
     }
 
     private static boolean isKeyguardStatusBarRoot(View view) {
@@ -383,6 +463,8 @@ final class SystemUiDecorationController {
                 || name.contains("keyguardindicationarea")
                 || name.contains("keyguardindicationtextview")
                 || name.contains("headsupstatusbarview")
+                || name.contains("variabledateview")
+                || name.contains("dateview")
                 || name.contains("expandablenotificationrow")
                 || name.contains("notificationstackscrolllayout")
                 || name.contains("wirelesschargingview");
@@ -424,16 +506,18 @@ final class SystemUiDecorationController {
     private static boolean shouldHideView(View view) {
         if (!shouldBlank() || view == null) return false;
 
-        // Quick Settings has its own panel and gesture path. Never hide its descendants.
+        // Date is a lockscreen decoration even if this ROM places VariableDateView
+        // inside a shared QuickStatusBarHeader hierarchy. Hide only the date view;
+        // the Quick Settings panel and its gesture path remain intact.
+        if (isDateDecoration(view)) return true;
+
+        // Quick Settings has its own panel and gesture path. Never hide its other descendants.
         if (isQuickSettingsDescendant(view)) return false;
 
         // Preserve the three gesture/touch roots. We hide only their visual children.
         if (isPhoneStatusBarRoot(view)
                 || isStatusBarWindowRoot(view)
                 || isNavigationBarRoot(view)) return false;
-
-        // The navigation gesture handle is alpha-hidden separately. Keeping its
-        // View visible preserves the gesture/input path while removing the pill.
 
         // Notifications are a separate Keyguard content region, not Quick Settings.
         if (isNotificationStack(view)) return true;
@@ -480,17 +564,17 @@ final class SystemUiDecorationController {
             RuntimeConfig.initialize(view.getContext());
             SystemUiKeepAlive.initialize(view.getContext());
         } catch (Throwable ignored) {}
+        if (isScanRoot(view) || isKeyguardStatusBarRoot(view)) {
+            refreshKeyguardManagerState("view_added:" + view.getClass().getSimpleName());
+        }
         onViewAddedShallow(view);
         if (isScanRoot(view)) {
             synchronized (SCAN_ROOTS) { SCAN_ROOTS.add(view); }
         }
 
         View phoneStatusBar = findPhoneStatusBarRoot(view);
-        View navigationBar = findNavigationBarRoot(view);
         if (phoneStatusBar != null) {
             scanViewTree(phoneStatusBar);
-        } else if (navigationBar != null) {
-            scanViewTree(navigationBar);
         } else if (isScanRoot(view)) {
             scanViewTree(view);
         }
@@ -510,18 +594,22 @@ final class SystemUiDecorationController {
         if (view == null) return;
         onViewAdded(view);
         boolean statusRoot = isPhoneStatusBarRoot(view)
-                || isStatusBarWindowRoot(view)
-                || isNavigationBarRoot(view);
+                || isStatusBarWindowRoot(view);
         if (isScanRoot(view)) {
             synchronized (SCAN_ROOTS) { SCAN_ROOTS.add(view); }
+        }
+        if (isDateDecoration(view)) {
+            Log.i(TAG, "DATE_VIEW_CANDIDATE source=" + hookClass + "." + hookMethod
+                    + " class=" + view.getClass().getName()
+                    + " id=" + resourceEntryName(view));
         }
         boolean diagnosticRoot = statusRoot
                 || isKeyguardStatusBarRoot(view)
                 || view.getClass().getName().toLowerCase(Locale.ROOT).contains("flexclockviewgroup")
                 || view.getClass().getName().toLowerCase(Locale.ROOT).contains("keyguardindicationarea")
                 || view.getClass().getName().toLowerCase(Locale.ROOT).contains("headsupstatusbarview")
-                || isNotificationStack(view)
-                || isNavigationHandle(view);
+                || view.getClass().getName().toLowerCase(Locale.ROOT).contains("variabledateview")
+                || isNotificationStack(view);
         if (diagnosticRoot) {
             logTargetTreeOnce(view, hookClass + "." + hookMethod);
         } else if (isExplicitlyHiddenClass(view)
@@ -533,31 +621,6 @@ final class SystemUiDecorationController {
 
     static int filterSubclassVisibility(View view, int requestedVisibility) {
         return filterVisibility(view, requestedVisibility);
-    }
-
-    static float filterAlpha(View view, float requestedAlpha) {
-        if (view == null || internalAlphaChange.get()) return requestedAlpha;
-        if (shouldHideNavigationHandle(view)) {
-            synchronized (ORIGINAL_ALPHA) {
-                if (!ORIGINAL_ALPHA.containsKey(view)) ORIGINAL_ALPHA.put(view, requestedAlpha);
-                else ORIGINAL_ALPHA.put(view, requestedAlpha);
-            }
-            return 0.0f;
-        }
-        synchronized (ORIGINAL_ALPHA) {
-            if (ORIGINAL_ALPHA.containsKey(view)) ORIGINAL_ALPHA.put(view, requestedAlpha);
-        }
-        return requestedAlpha;
-    }
-
-    static boolean beginAlphaPassThrough() {
-        boolean previous = internalAlphaChange.get();
-        internalAlphaChange.set(true);
-        return previous;
-    }
-
-    static void endAlphaPassThrough(boolean previous) {
-        internalAlphaChange.set(previous);
     }
 
     static boolean beginVisibilityPassThrough() {
@@ -617,8 +680,6 @@ final class SystemUiDecorationController {
             logStatusBarRootOnce(view);
         } else if (isStatusBarWindowRoot(view)) {
             applyStatusBarRootBackground(view);
-        } else if (isNavigationBarRoot(view)) {
-            logStatusBarRootOnce(view);
         }
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
@@ -635,7 +696,6 @@ final class SystemUiDecorationController {
     private static void onViewAddedShallow(View view) {
         if (view == null) return;
         KNOWN_VIEWS.put(view, Boolean.TRUE);
-        applyNavigationHandleAlpha(view);
         if (isPhoneStatusBarRoot(view)) {
             applyStatusBarRootBackground(view);
             logStatusBarRootOnce(view);
@@ -752,42 +812,6 @@ final class SystemUiDecorationController {
         }
     }
 
-    private static void applyNavigationHandleAlpha(View view) {
-        if (view == null || !isNavigationHandle(view)) return;
-        synchronized (NAV_HANDLE_LOGGED) {
-            if (!NAV_HANDLE_LOGGED.contains(view)) {
-                NAV_HANDLE_LOGGED.add(view);
-                Log.i(TAG, "NAV_HANDLE_FOUND class=" + view.getClass().getName()
-                        + " id=" + resourceEntryName(view)
-                        + " initialAlpha=" + view.getAlpha());
-            }
-        }
-        boolean hide = shouldHideNavigationHandle(view);
-        try {
-            if (hide) {
-                synchronized (ORIGINAL_ALPHA) {
-                    if (!ORIGINAL_ALPHA.containsKey(view)) ORIGINAL_ALPHA.put(view, view.getAlpha());
-                }
-                if (view.getAlpha() != 0.0f) setAlphaInternally(view, 0.0f);
-                Log.i(TAG, "NAV_HANDLE_VISUAL_HIDDEN class=" + view.getClass().getName()
-                        + " alpha=0 inputPreserved=true");
-            } else {
-                Float original;
-                synchronized (ORIGINAL_ALPHA) { original = ORIGINAL_ALPHA.remove(view); }
-                if (original != null && view.getAlpha() != original) setAlphaInternally(view, original);
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "NAV_HANDLE_ALPHA_UPDATE_FAILED class=" + view.getClass().getName(), error);
-        }
-    }
-
-    private static void setAlphaInternally(View view, float alpha) {
-        boolean previous = internalAlphaChange.get();
-        internalAlphaChange.set(true);
-        try { view.setAlpha(alpha); }
-        finally { internalAlphaChange.set(previous); }
-    }
-
     private static void setVisibilityInternally(View view, int visibility) {
         boolean previous = internalVisibilityChange.get();
         internalVisibilityChange.set(true);
@@ -829,6 +853,7 @@ final class SystemUiDecorationController {
     }
 
     static void onConfigChanged() {
+        refreshKeyguardManagerState("config_changed");
         RuntimeConfig.State state = RuntimeConfig.state();
         Log.i(TAG, "CONFIG_REFRESH_APPLY enabled=" + state.enabled
                 + " hideStatusIcons=" + state.hideStatusIcons
@@ -858,8 +883,7 @@ final class SystemUiDecorationController {
         for (View view : knownViews) {
             if (view == null) continue;
             try {
-                applyNavigationHandleAlpha(view);
-                if (isPhoneStatusBarRoot(view) || isStatusBarWindowRoot(view)) {
+                        if (isPhoneStatusBarRoot(view) || isStatusBarWindowRoot(view)) {
                     applyStatusBarRootBackground(view);
                 }
                 if (isStatusBarWindowRoot(view)) rememberAndApplyKeepScreenOn(view);
@@ -901,6 +925,7 @@ final class SystemUiDecorationController {
                 + " bootCompleted=" + BootSessionManager.isBootCompleted()
                 + " statusBarState=" + statusBarState
                 + " keyguardShowing=" + keyguardShowing
+                + " keyguardManagerLocked=" + keyguardManagerLocked
                 + " shouldBlank=" + shouldBlank()
                 + " hideStatusBarContent=" + config.hideStatusIcons
                 + " knownViews=" + knownViews.size()
