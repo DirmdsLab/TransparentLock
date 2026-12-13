@@ -82,7 +82,7 @@ public final class MainActivity extends Activity {
 
         transparentSwitch = addSwitch(mainCard, "Transparent Lock");
         addDescription(mainCard,
-                "ON: show the running app behind the secure Android lockscreen. OFF: use the normal Android lockscreen.");
+                "ON: show the running app behind the secure Android lockscreen. OFF: use the normal Android lockscreen. This master switch automatically resets to OFF after every reboot; manually turn it ON when you want to use Transparent Lock.");
         addDivider(mainCard, 20, 18);
 
         powerSwitch = addSwitch(mainCard, "Take Over Power Button");
@@ -190,7 +190,7 @@ public final class MainActivity extends Activity {
         copyLogsButton.setOnClickListener(v -> copyDebugLogs());
 
         TextView footer = new TextView(this);
-        footer.setText("Package: uwu.chitoge.systemuimods · v0.4.3 · Vector / LibXposed API 102");
+        footer.setText("Package: uwu.chitoge.systemuimods · v0.4.4 · Vector / LibXposed API 102");
         footer.setTextColor(Color.rgb(119, 133, 153));
         footer.setTextSize(11);
         footer.setGravity(Gravity.CENTER);
@@ -314,7 +314,7 @@ public final class MainActivity extends Activity {
     }
 
     private String statusSummary() {
-        if (!transparentEnabled) return "Transparent Lock is OFF. Android lockscreen behavior is normal.";
+        if (!transparentEnabled) return "Transparent Lock is OFF. Android lockscreen behavior is normal. It must be enabled manually after each reboot.";
         return "Transparent Lock is ON · Power takeover=" + powerTakeover
                 + " · Hide status indicators=" + hideStatusIcons
                 + " · Disable timeout=" + disableTimeout

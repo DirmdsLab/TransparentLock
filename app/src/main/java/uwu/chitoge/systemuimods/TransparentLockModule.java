@@ -346,6 +346,7 @@ public final class TransparentLockModule extends XposedModule {
         RuntimeContext.set(findApplicationContext());
         RuntimeConfig.initialize(RuntimeContext.get());
         SystemUiKeepAlive.initialize(RuntimeContext.get());
+        RuntimeConfig.refreshNow();
 
         installSystemUiStateHooks(loader);
         installSystemUiBlankingHooks(loader);
@@ -396,6 +397,21 @@ public final class TransparentLockModule extends XposedModule {
                 installed++;
             }
             Log.i(TAG, "KeyguardStateControllerImpl.notifyKeyguardChanged hooks installed=" + installed);
+
+            Method isShowing = Reflect.findMethod(keyguardState, "isShowing", 0);
+            if (isShowing != null) {
+                deoptimize(isShowing);
+                hook(isShowing).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object result = chain.proceed();
+                    if (result instanceof Boolean) {
+                        SystemUiDecorationController.onKeyguardShowingChanged((Boolean) result);
+                    }
+                    return result;
+                });
+                Log.i(TAG, "KEYGUARD_IS_SHOWING_HOOK_INSTALLED method=" + isShowing.toGenericString());
+            } else {
+                Log.w(TAG, "KEYGUARD_IS_SHOWING_HOOK_NOT_FOUND");
+            }
         } catch (Throwable error) {
             Log.w(TAG, "KeyguardStateControllerImpl hook unavailable", error);
         }
@@ -417,6 +433,28 @@ public final class TransparentLockModule extends XposedModule {
             }
         } catch (Throwable error) {
             Log.w(TAG, "View.setVisibility blanking hook failed", error);
+        }
+
+        try {
+            Method setAlpha = Reflect.findMethod(View.class, "setAlpha", float.class);
+            if (setAlpha != null) {
+                deoptimize(setAlpha);
+                hook(setAlpha).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    View view = (View) chain.getThisObject();
+                    float requested = ((Number) chain.getArg(0)).floatValue();
+                    float filtered = SystemUiDecorationController.filterAlpha(view, requested);
+                    if (Float.compare(filtered, requested) != 0) {
+                        return chain.proceed(new Object[]{filtered});
+                    }
+                    return chain.proceed();
+                });
+                installed++;
+                Log.i(TAG, "VIEW_SET_ALPHA_HOOK_INSTALLED");
+            } else {
+                Log.w(TAG, "VIEW_SET_ALPHA_HOOK_NOT_FOUND");
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "View.setAlpha visual navigation-handle hook failed", error);
         }
 
         try {
@@ -567,7 +605,9 @@ public final class TransparentLockModule extends XposedModule {
                 "com.android.systemui.statusbar.phone.PhoneStatusBarView",
                 "com.android.systemui.statusbar.phone.KeyguardStatusBarView",
                 "com.android.systemui.navigationbar.views.NavigationBarView",
+                "com.android.systemui.navigationbar.NavigationBarInflaterView",
                 "com.android.systemui.navigationbar.gestural.NavigationHandle",
+                "com.android.systemui.navigationbar.gestural.QuickswitchOrientedNavHandle",
                 "com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout",
                 "com.android.systemui.shared.clocks.view.FlexClockViewGroup",
                 "com.android.systemui.shared.clocks.view.FlexClockTextView",

@@ -1,9 +1,9 @@
-# TransparentLock v0.4.3
+# TransparentLock v0.4.4
 
 Android 16 / Vector / LibXposed API 102 module for Infinix X1101B. The project builds one Control APK and hooks `system_server` plus `com.android.systemui`. It does not patch `services.jar` or `SystemUI.apk`.
 
 - Application ID: `uwu.chitoge.systemuimods`
-- Version: `0.4.3` (versionCode 9)
+- Version: `0.4.4` (versionCode 10)
 - Target device guard: X1101B, Android API 35 or newer
 - Module entrypoint: `uwu.chitoge.systemuimods.TransparentLockModule`
 - Vector scopes: `system`, `com.android.systemui`
@@ -12,7 +12,7 @@ Android 16 / Vector / LibXposed API 102 module for Infinix X1101B. The project b
 
 | Setting | Default | Behavior |
 |---|---:|---|
-| Transparent Lock | OFF | Master switch. OFF leaves Android's normal lockscreen behavior. |
+| Transparent Lock | OFF after every reboot | Per-boot master switch. It is cleared on each new boot and must be manually turned ON after startup. OFF leaves Android's normal lockscreen behavior. |
 | Take Over Power Button | OFF | First short press while unlocked requests Keyguard without sleeping the display. A later press while locked delegates to native Android `powerPress`. |
 | Hide Status & Navigation Indicators | ON | Hides carrier, clock/date, signal, Wi-Fi, battery, privacy, notification icons and the navigation gesture pill visually. Status-bar swipe-down and navigation gestures remain active. |
 | Disable Lockscreen Timeout | ON (new install) | Applies `View.setKeepScreenOn(true)` to the Keyguard root and StatusBarWindowView while Transparent Lock is visible. |
@@ -20,11 +20,11 @@ Android 16 / Vector / LibXposed API 102 module for Infinix X1101B. The project b
 
 ## 2. Visual behavior
 
-The target SystemUI classes were confirmed in the supplied `SystemUI.apk`. v0.4.3 hooks the concrete classes instead of relying only on generic `View` methods:
+The target SystemUI classes were confirmed in the supplied `SystemUI.apk`. v0.4.4 uses concrete view roots, lifecycle rescans and an explicit settings-change signal instead of relying only on a one-time visibility pass:
 
 - `PhoneStatusBarView`: hide the `status_bar_contents` visual container and its visual descendants while preserving the `PhoneStatusBarView` root and swipe-down handler.
 - `KeyguardStatusBarView`: hide the complete `keyguard_header` carrier/status-indicator header when Hide Status & Navigation Indicators is enabled.
-- `NavigationBarView` / `NavigationHandle`: hide only the gesture pill visually. The navigation bar root and gesture input remain active.
+- `NavigationBarView` / `NavigationHandle`: alpha-hide only the gesture pill. The navigation bar root and gesture input remain active; the pill View is not made INVISIBLE.
 - `FlexClockViewGroup`, `FlexClockTextView`, `DigitalClockTextView`: hide the Android 16 lockscreen clock/date views. `FlexClockViewGroup.setVisibility(int)` is hooked directly because this class overrides the base View method.
 - `KeyguardIndicationArea` and `KeyguardIndicationTextView`: hide charging text, battery percentage/ETA and owner indication.
 - `HeadsUpStatusBarView`, `ExpandableNotificationRow` and `NotificationStackScrollLayout`: hide Heads-up banners and the Keyguard notification list while Transparent Lock is active, including USB debugging and Download Manager notifications.
@@ -122,20 +122,23 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 3. Enable the module in Vector.
 4. Confirm scopes `system` and `com.android.systemui` are enabled.
 5. Reboot after updating module code.
-6. Enable Transparent Lock in the Control App.
+6. After Android has fully booted, open the Control App. The master switch should be OFF.
+7. Manually enable Transparent Lock; the setting-change broadcast and Settings.Global observer should apply it without toggling OFF/ON again.
 
 ## 8. Test sequence
 
-1. Confirm Transparent Lock OFF restores normal Android lockscreen behavior.
-2. Enable Transparent Lock and confirm the background app remains visible.
-3. Confirm carrier, signal, battery, status icons, lockscreen clock/date, notifications and the navigation gesture pill disappear visually.
-4. Confirm clock/date and charging estimate disappear.
-5. Swipe down and confirm Quick Settings remains usable.
-6. Press Power to lock, press again to turn the display off, then press again to wake it.
-7. Test media/app continuation while the physical display is off.
-8. Swipe up and confirm native PIN/password/pattern authentication.
+1. Reboot and confirm Transparent Lock returns to OFF automatically.
+2. Manually enable Transparent Lock and confirm it applies immediately without a second toggle.
+3. Confirm Transparent Lock OFF restores normal Android lockscreen behavior.
+4. Confirm the background app remains visible.
+5. Confirm carrier, signal, battery, status icons, lockscreen clock/date, notifications and the navigation gesture pill disappear visually.
+6. Confirm clock/date and charging estimate disappear.
+7. Swipe down and confirm Quick Settings remains usable.
+8. Press Power to lock, press again to turn the display off, then press again to wake it.
+9. Test media/app continuation while the physical display is off.
+10. Swipe up and confirm native PIN/password/pattern authentication.
 
-If a target still appears, send the Control App Debug log. v0.4.3 records `DECORATION_GATE` (whether Transparent Lock is active and Keyguard is showing), `DECORATION_REFRESH` counts, and the actual view class/resource IDs it hides.
+If a target still appears, send the Control App Debug log. v0.4.4 records `BOOT_SESSION_RESET`, `CONFIG_OBSERVER_REGISTERED`, `CONFIG_BROADCAST_RECEIVED`, `CONFIG_SNAPSHOT`, `DECORATION_GATE`, `DECORATION_REFRESH`, `TARGET_VIEW_HIDDEN` and `NAV_HANDLE_VISUAL_HIDDEN`.
 
 ## 9. Known limitations
 
@@ -156,6 +159,7 @@ TransparentLock/
 │   ├── SystemUiKeepAlive.java
 │   ├── RuntimeConfig.java
 │   ├── SettingsKeys.java
+│   ├── BootSessionManager.java
 │   ├── RootShell.java
 │   ├── DeviceGuard.java
 │   ├── RuntimeContext.java
@@ -166,3 +170,4 @@ TransparentLock/
 ├── setup-ubuntu.sh
 └── build.sh
 ```
+

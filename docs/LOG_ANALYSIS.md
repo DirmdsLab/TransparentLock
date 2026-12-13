@@ -30,3 +30,10 @@ The supplied `statusbar.txt` reports `mDisabled1=0x1000000`, `mDisabled2=0`, and
 - Log `CONFIG_SNAPSHOT`, `DECORATION_GATE`, `DECORATION_VIEW_HIDDEN`, and `DECORATION_REFRESH` to expose the active gate and actual hide operations.
 
 The module does not hide the full status-bar or navigation-bar windows, and does not call `StatusBarManager.disable()` to block Quick Settings.
+
+
+## v0.4.4 follow-up
+
+The v0.4.3 log proved that the view tree was discovered, but it did not contain the expected `CONFIG_SNAPSHOT`, `DECORATION_GATE`, `DECORATION_REFRESH`, or hide-operation lines. That means the previous log could not prove that the runtime master setting was true inside SystemUI when the view pass ran. v0.4.4 adds a whole-Settings.Global observer plus a targeted SystemUI config broadcast after Control App writes, and logs the runtime gate at refresh time.
+
+The master switch is now a per-boot opt-in: `Settings.Global.boot_count` is compared with `transparent_lock_last_boot_count_v1`. On a new boot, the persisted master key is reset to 0; the user must manually enable it after Android has completed boot. Other preferences are retained.

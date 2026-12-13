@@ -1,4 +1,4 @@
-# Implementation notes — v0.4.2
+# Implementation notes — v0.4.4
 
 ## Baseline and target
 
@@ -61,3 +61,12 @@ The module logs direct hook installation, concrete view lifecycle, hidden target
 - No new hook is added inside PowerManagerService sleep/dim/timeout methods.
 - No manual `goToSleep()`/`sleepDefaultDisplayFromPowerButton()` call is added.
 - Device build and runtime testing are still required; this revision has not been compiled or tested on the tablet by the assistant.
+
+
+## v0.4.4 runtime configuration and reboot semantics
+
+The master `Transparent Lock` preference is now a per-boot opt-in. `BootSessionManager` reads `Settings.Global.boot_count` (with `sys.boot_count` as a fallback), compares it with `transparent_lock_last_boot_count_v1`, and clears `transparent_lock_enabled_v1` when the boot count changes. The runtime gate also requires a completed boot and a matching boot marker, so a stale persistent ON value is not applied during startup. Power takeover and appearance preferences remain persistent.
+
+`RuntimeConfig` observes the complete `Settings.Global.CONTENT_URI` and registers two dynamic receivers in the SystemUI process: a targeted configuration-refresh action and `BOOT_COMPLETED`. `RootShell.writeBoolean` verifies the settings write and sends the targeted refresh broadcast to `com.android.systemui`. This is intended to make manual ON/OFF changes apply immediately rather than requiring a second toggle. Logs include `BOOT_SESSION_RESET`, `CONFIG_OBSERVER_REGISTERED`, `CONFIG_BROADCAST_RECEIVED`, `CONFIG_SNAPSHOT`, and `CONFIG_REFRESH_APPLY`.
+
+`SystemUiDecorationController` no longer clears its Keyguard state solely because `StatusBarState` changes to SHADE. `KeyguardStateControllerImpl.isShowing()` is hooked as the authoritative Keyguard visibility signal. The navigation gesture handle is alpha-hidden rather than set INVISIBLE so its View/input path remains intact.

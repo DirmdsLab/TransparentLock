@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.4.4
+
+- Master Transparent Lock is now a per-boot opt-in. `Settings.Global.boot_count` is compared with a stored marker; on a new boot the master `ENABLED` key is reset to `0`. Power takeover and appearance preferences remain persistent.
+- RuntimeConfig observes the complete Settings.Global content URI, registers a SystemUI config-change receiver, and logs config source/boot state. Control App broadcasts a targeted config refresh after verified writes so toggles apply immediately without requiring OFF/ON cycling.
+- Control App performs the boot-marker check before reading settings and explains that Transparent Lock must be manually enabled after each reboot.
+- StatusBarState SHADE transitions no longer force `keyguardShowing=false`; KeyguardStateControllerImpl.isShowing() is also hooked as the authoritative Keyguard state.
+- NavigationHandle is visually hidden using alpha=0, not INVISIBLE, preserving its view and gesture/input path. NavigationBarInflaterView and QuickswitchOrientedNavHandle are included in discovery.
+- Additional diagnostics: BOOT_SESSION_RESET, CONFIG_OBSERVER_REGISTERED, CONFIG_BROADCAST_RECEIVED, CONFIG_SNAPSHOT, DECORATION_GATE, NAV_HANDLE_FOUND and NAV_HANDLE_VISUAL_HIDDEN.
+- Package remains `uwu.chitoge.systemuimods`; versionCode 10.
+
+
 ## v0.4.3
 
 - Use the device log to target the actual Android 16 view hierarchy: `KeyguardStatusBarView#keyguard_header`, `PhoneStatusBarView#status_bar_contents`, `FlexClockViewGroup`, `KeyguardIndicationArea`, and notification stack.

@@ -42,6 +42,17 @@ final class RootShell {
 
     static SettingsSnapshot readSettings() {
         String command = "echo __TL_UID__; id -u; "
+                + "boot_count=$(settings get global boot_count 2>/dev/null); "
+                + "if [ -z \"$boot_count\" ] || [ \"$boot_count\" = \"null\" ]; then boot_count=$(getprop sys.boot_count); fi; "
+                + "last_boot=$(settings get global " + SettingsKeys.LAST_BOOT_COUNT + " 2>/dev/null); "
+                + "boot_completed=$(getprop sys.boot_completed); "
+                + "if [ \"$boot_completed\" = \"1\" ] && [ -n \"$boot_count\" ] && [ \"$boot_count\" != \"null\" ] && [ \"$boot_count\" != \"$last_boot\" ]; then "
+                + "settings put global " + SettingsKeys.ENABLED + " 0; "
+                + "settings put global " + SettingsKeys.LAST_BOOT_COUNT + " \"$boot_count\"; "
+                + "last_boot=$boot_count; echo __TL_BOOT_RESET__; fi; "
+                + "echo __TL_BOOT_COUNT__; echo \"$boot_count\"; "
+                + "echo __TL_LAST_BOOT__; echo \"$last_boot\"; "
+                + "echo __TL_BOOT_COMPLETED__; echo \"$boot_completed\"; "
                 + "echo __TL_ENABLED__; settings get global " + SettingsKeys.ENABLED + "; "
                 + "echo __TL_POWER__; settings get global " + SettingsKeys.POWER_TAKEOVER + "; "
                 + "echo __TL_HIDE_ICONS__; settings get global " + SettingsKeys.HIDE_STATUS_ICONS + "; "
@@ -54,6 +65,9 @@ final class RootShell {
         }
 
         String uid = null;
+        String bootCount = null;
+        String lastBoot = null;
+        String bootCompleted = null;
         String enabled = null;
         String power = null;
         String hideIcons = null;
@@ -64,6 +78,9 @@ final class RootShell {
             String line = raw.trim();
             if (line.startsWith("__TL_")) {
                 if ("__TL_UID__".equals(line)) section = "uid";
+                else if ("__TL_BOOT_COUNT__".equals(line)) section = "boot_count";
+                else if ("__TL_LAST_BOOT__".equals(line)) section = "last_boot";
+                else if ("__TL_BOOT_COMPLETED__".equals(line)) section = "boot_completed";
                 else if ("__TL_ENABLED__".equals(line)) section = "enabled";
                 else if ("__TL_POWER__".equals(line)) section = "power";
                 else if ("__TL_HIDE_ICONS__".equals(line)) section = "hide";
@@ -74,6 +91,9 @@ final class RootShell {
             if (line.isEmpty()) continue;
             switch (section) {
                 case "uid": if (uid == null) uid = line; break;
+                case "boot_count": if (bootCount == null) bootCount = line; break;
+                case "last_boot": if (lastBoot == null) lastBoot = line; break;
+                case "boot_completed": if (bootCompleted == null) bootCompleted = line; break;
                 case "enabled": if (enabled == null) enabled = line; break;
                 case "power": if (power == null) power = line; break;
                 case "hide": if (hideIcons == null) hideIcons = line; break;
@@ -87,8 +107,13 @@ final class RootShell {
             return new SettingsSnapshot(false, false, false, true, false, false,
                     "Root access was not granted by su.");
         }
+        // The Control App also presents the master switch as OFF until this boot has
+        // a matching boot marker, even if an old persistent ENABLED value remains.
+        boolean bootSessionReady = "1".equals(bootCompleted)
+                && bootCount != null && !"null".equals(bootCount)
+                && bootCount.equals(lastBoot);
         // Unset hide-status-icons key defaults to ON for the requested blank lockscreen.
-        return new SettingsSnapshot(true, "1".equals(enabled), "1".equals(power),
+        return new SettingsSnapshot(true, bootSessionReady && "1".equals(enabled), "1".equals(power),
                 hideIcons == null || "null".equals(hideIcons) || "1".equals(hideIcons),
                 timeout == null || "null".equals(timeout) || "1".equals(timeout),
                 autoDim == null || "null".equals(autoDim) || "1".equals(autoDim), "");
@@ -96,8 +121,13 @@ final class RootShell {
 
     static Result writeBoolean(String key, boolean value) {
         if (!isAllowedKey(key)) return new Result(2, "Refusing unknown settings key.");
-        String command = "settings put global " + key + " " + (value ? "1" : "0")
-                + " && echo __TL_WRITE_OK__";
+        String expected = value ? "1" : "0";
+        String command = "settings put global " + key + " " + expected
+                + " && actual=$(settings get global " + key + ")"
+                + " && [ \"$actual\" = \"" + expected + "\" ]"
+                + " && (am broadcast --user 0 -a " + RuntimeConfig.ACTION_CONFIG_CHANGED
+                + " -p com.android.systemui >/dev/null 2>&1 || true)"
+                + " && echo __TL_WRITE_OK__ actual=$actual";
         Result result = run(command, 25, 32768);
         if (result.isSuccess() && result.output.contains("__TL_WRITE_OK__")) return result;
         if (result.isSuccess()) return new Result(1, result.output + "\nSettings write was not confirmed.");
