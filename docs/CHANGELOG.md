@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4.8 — ADB master-toggle control
+
+- Added `adb/transparentlock.sh` with `on`, `off`, and `status` commands for controlling the existing master switch without opening the Control App.
+- The ON command waits for `sys.boot_completed=1`, writes the current `boot_count` to `transparent_lock_last_boot_count_v1`, then sets `transparent_lock_enabled_v1=1` and sends the existing targeted SystemUI config-change broadcast. This preserves the per-boot opt-in rule while making an explicit ADB ON request effective immediately.
+- The OFF command sets `transparent_lock_enabled_v1=0` and sends the same config-change broadcast.
+- The status command reports the stored value and effective runtime state, accounting for boot completion and the per-boot marker.
+- Added direct ADB command examples and troubleshooting notes to `docs/ADB_CONTROL.md` and the README.
+- No SystemUI hooks, Power behavior, media keep-alive, visual handling, or Control App behavior changed from v0.4.7.
+- Package remains `uwu.chitoge.systemuimods`; versionCode 14.
+
 ## v0.4.7 — targeted date and top status-bar drawing fix
 
 - Rebased on v0.4.6 to retain its smoother behavior and existing power/media handling.

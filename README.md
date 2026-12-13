@@ -181,3 +181,18 @@ This revision returns to the v0.4.4 implementation and limits new behavior to th
 ## v0.4.7 visual fix details
 
 The top status bar is hidden at the draw stage only for `PhoneStatusBarView`, `KeyguardStatusBarView`, and the lockscreen `FlexClockViewGroup`, while their root/touch handlers remain active. The date target is handled by the existing view lifecycle/visibility hooks plus `TextView.setText` update hooks, so the controller hides the date after SystemUI populates or refreshes it. The lockscreen `FlexClockViewGroup` is also targeted at its own draw stage. No per-frame global TextView draw hook is installed.
+
+
+## ADB toggle (v0.4.8)
+
+You can control the master switch without opening the Control App. Run this on the computer with the tablet connected over ADB:
+
+```bash
+chmod +x adb/transparentlock.sh
+./adb/transparentlock.sh on
+./adb/transparentlock.sh off
+./adb/transparentlock.sh status
+```
+
+The `on` command marks the current boot as explicitly opted-in, writes the master setting and sends the existing SystemUI config-refresh broadcast. The `off` command disables it and sends the same refresh. The master switch still resets to OFF after reboot. See [`docs/ADB_CONTROL.md`](docs/ADB_CONTROL.md) for direct one-line ADB commands.
+
