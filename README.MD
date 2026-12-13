@@ -20,6 +20,12 @@ Once activated, TransparentLock makes the Android lock screen transparent. All i
 
 https://github.com/user-attachments/assets/e13e79b3-f575-4836-b504-bd7fcbd91975
 
+<p align="center">
+  <a href="docs/preview.mp4">
+    Watch TransparentLock Preview
+  </a>
+</p>
+
 ## Requirements
 
 Before building and installing the application, make sure your device meets the following requirements.
