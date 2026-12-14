@@ -1,5 +1,6 @@
 package uwu.chitoge.systemuimods;
 
+import android.annotation.SuppressLint;
 import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -96,6 +97,11 @@ final class RuntimeConfig {
         }
     }
 
+    // The two-argument overload is retained only for API 29-32, where the
+    // exported-state overload does not exist. API 33+ always supplies an
+    // explicit RECEIVER_EXPORTED flag because ADB/root and the control app
+    // must be able to request a SystemUI refresh.
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     private static void registerSystemUiReceivers(Context context) {
         if (!configReceiverRegistered) {
             try {

@@ -95,3 +95,10 @@ The implementation deliberately does not hook NavigationBarView, NavigationHandl
 ### SystemUI DEX method-shape confirmation
 
 The supplied `SystemUI.apk` DEX metadata was inspected for the exact target classes. `VariableDateView` extends `android.widget.TextView` and declares `onMeasure` but does not declare `onDraw`; therefore the date refresh hook is placed on `TextView.setText` (and the existing view lifecycle/visibility path), rather than relying on a nonexistent `VariableDateView.onDraw`. `PhoneStatusBarView` extends `FrameLayout` and does not declare `dispatchDraw`, so the narrow fallback hooks the inherited `ViewGroup.dispatchDraw`. `KeyguardStatusBarView` extends `RelativeLayout`. `FlexClockViewGroup` extends `ViewGroup` and declares `onDraw`, so its direct `onDraw` plus inherited child dispatch are suppressed only while the transparent Keyguard gate is active.
+
+
+## v0.4.8 Quick Settings tile
+
+`TransparentLockTileService` is a normal app-side Android `TileService`; it does not run inside SystemUI and does not add new Xposed hooks. The tile reads and writes the same `Settings.Global` master key as the Control App and ADB helper. Reads/writes use the existing `RootShell` helper because the master key is protected. The tile broadcasts the existing `CONFIG_CHANGED` action through `RootShell.writeBoolean`, so the SystemUI observer refreshes the existing runtime state. The tile observes only the master key URI while Quick Settings is listening and unregisters the observer when listening stops.
+
+Turning the master switch ON marks the current boot count before writing `ENABLED=1`; it refuses to enable before `sys.boot_completed=1`. The existing boot-session manager still resets the master to OFF on the next boot. Power takeover and appearance preferences are unchanged.

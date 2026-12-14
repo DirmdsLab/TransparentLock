@@ -1,5 +1,6 @@
 package uwu.chitoge.systemuimods;
 
+import android.annotation.SuppressLint;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -23,6 +24,9 @@ final class SystemUiKeepAlive {
     private static volatile Context appContext;
     private static BroadcastReceiver receiver;
 
+    // The legacy two-argument overload is used only on API 29-32. API 33+
+    // registers with RECEIVER_NOT_EXPORTED explicitly.
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     static void initialize(Context context) {
         if (context == null || initialized) return;
         synchronized (SystemUiKeepAlive.class) {

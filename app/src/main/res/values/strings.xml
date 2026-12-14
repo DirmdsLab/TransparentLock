@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">TransparentLock Control</string>
+    <string name="qs_tile_label">Transparent Lock</string>
 </resources>

@@ -122,7 +122,21 @@ final class RootShell {
     static Result writeBoolean(String key, boolean value) {
         if (!isAllowedKey(key)) return new Result(2, "Refusing unknown settings key.");
         String expected = value ? "1" : "0";
-        String command = "settings put global " + key + " " + expected
+        String command;
+        if (SettingsKeys.ENABLED.equals(key) && value) {
+            // Master ON is a per-boot opt-in. Mark the current boot before writing ON,
+            // matching the ADB helper and preserving the automatic OFF-after-reboot rule.
+            command = "boot_completed=$(getprop sys.boot_completed); "
+                    + "[ \"$boot_completed\" = \"1\" ] || { echo __TL_BOOT_NOT_READY__; exit 3; }; "
+                    + "boot_count=$(settings get global boot_count 2>/dev/null); "
+                    + "if [ -z \"$boot_count\" ] || [ \"$boot_count\" = \"null\" ] || [ \"$boot_count\" = \"-1\" ]; then boot_count=$(getprop sys.boot_count); fi; "
+                    + "[ -n \"$boot_count\" ] && [ \"$boot_count\" != \"null\" ] && [ \"$boot_count\" != \"-1\" ] || { echo __TL_BOOT_COUNT_UNAVAILABLE__; exit 4; }; "
+                    + "settings put global " + SettingsKeys.LAST_BOOT_COUNT + " \"$boot_count\" && "
+                    + "marker_actual=$(settings get global " + SettingsKeys.LAST_BOOT_COUNT + ") && [ \"$marker_actual\" = \"$boot_count\" ] && ";
+        } else {
+            command = "";
+        }
+        command += "settings put global " + key + " " + expected
                 + " && actual=$(settings get global " + key + ")"
                 + " && [ \"$actual\" = \"" + expected + "\" ]"
                 + " && (am broadcast --user 0 -a " + RuntimeConfig.ACTION_CONFIG_CHANGED

@@ -1,9 +1,9 @@
-# TransparentLock v0.4.7
+# TransparentLock v0.4.8
 
 Android 16 / Vector / LibXposed API 102 module for Infinix X1101B. The project builds one Control APK and hooks `system_server` plus `com.android.systemui`. It does not patch `services.jar` or `SystemUI.apk`.
 
 - Application ID: `uwu.chitoge.systemuimods`
-- Version: `0.4.7` (versionCode 13)
+- Version: `0.4.8` (versionCode 14)
 - Target device guard: X1101B, Android API 35 or newer
 - Module entrypoint: `uwu.chitoge.systemuimods.TransparentLockModule`
 - Vector scopes: `system`, `com.android.systemui`
@@ -183,16 +183,22 @@ This revision returns to the v0.4.4 implementation and limits new behavior to th
 The top status bar is hidden at the draw stage only for `PhoneStatusBarView`, `KeyguardStatusBarView`, and the lockscreen `FlexClockViewGroup`, while their root/touch handlers remain active. The date target is handled by the existing view lifecycle/visibility hooks plus `TextView.setText` update hooks, so the controller hides the date after SystemUI populates or refreshes it. The lockscreen `FlexClockViewGroup` is also targeted at its own draw stage. No per-frame global TextView draw hook is installed.
 
 
-## ADB toggle (v0.4.8)
+## Quick Settings toggle (v0.4.8)
 
-You can control the master switch without opening the Control App. Run this on the computer with the tablet connected over ADB:
+The app now registers a native Android Quick Settings tile named **Transparent Lock**. It toggles the same master setting as the Control App and the ADB helper; it does not create a separate feature state.
 
-```bash
-chmod +x adb/transparentlock.sh
-./adb/transparentlock.sh on
-./adb/transparentlock.sh off
-./adb/transparentlock.sh status
-```
+### Add the tile
 
-The `on` command marks the current boot as explicitly opted-in, writes the master setting and sends the existing SystemUI config-refresh broadcast. The `off` command disables it and sends the same refresh. The master switch still resets to OFF after reboot. See [`docs/ADB_CONTROL.md`](docs/ADB_CONTROL.md) for direct one-line ADB commands.
+1. Build and install the updated APK.
+2. Open the Android Quick Settings shade and enter **Edit** (pencil button).
+3. Find **Transparent Lock** in the available tiles and drag/add it to the active tile area.
+4. Tap the tile to switch Transparent Lock ON or OFF. Active means ON; inactive means OFF.
+
+The tile reads the current setting when Quick Settings starts listening and observes changes to the master setting while the panel is open. It uses the app's existing root-shell permission to write the same `Settings.Global` key and sends the existing SystemUI configuration broadcast. Grant root to TransparentLock Control once in Magisk/KernelSU before using the tile. If root is unavailable, the tile reports that the Control App must be opened to grant root.
+
+The master switch remains a per-boot opt-in. It is OFF after reboot and must be enabled manually through the app, the Quick Settings tile, or the ADB helper after Android finishes booting. Power takeover and appearance preferences are not changed by the tile.
+
+### ADB helper
+
+The source ZIP also includes `adb/transparentlock.sh` for computer-side control. See [docs/ADB_CONTROL.md](docs/ADB_CONTROL.md).
 

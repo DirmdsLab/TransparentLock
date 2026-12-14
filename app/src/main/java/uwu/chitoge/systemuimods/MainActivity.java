@@ -77,6 +77,14 @@ public final class MainActivity extends Activity {
         subtitleParams.bottomMargin = dp(24);
         page.addView(subtitle, subtitleParams);
 
+        TextView tileHint = new TextView(this);
+        tileHint.setText("Quick Settings: add the “Transparent Lock” tile from the Edit tiles screen to toggle this feature without opening the app.");
+        tileHint.setTextColor(Color.rgb(143, 190, 255));
+        tileHint.setTextSize(13);
+        LinearLayout.LayoutParams tileHintParams = params(-1, -2);
+        tileHintParams.bottomMargin = dp(18);
+        page.addView(tileHint, tileHintParams);
+
         LinearLayout mainCard = card();
         page.addView(mainCard, params(-1, -2));
 
@@ -190,7 +198,7 @@ public final class MainActivity extends Activity {
         copyLogsButton.setOnClickListener(v -> copyDebugLogs());
 
         TextView footer = new TextView(this);
-        footer.setText("Package: uwu.chitoge.systemuimods · v0.4.7 · Vector / LibXposed API 102");
+        footer.setText("Package: uwu.chitoge.systemuimods · v0.4.8 · Vector / LibXposed API 102");
         footer.setTextColor(Color.rgb(119, 133, 153));
         footer.setTextSize(11);
         footer.setGravity(Gravity.CENTER);

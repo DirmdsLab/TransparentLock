@@ -1,14 +1,21 @@
+## 0.4.8.1 (build/lint fix)
+
+- Fix Android lint `UnspecifiedRegisterReceiverFlag` for legacy API 29-32 receiver registration paths.
+- Keep explicit `RECEIVER_EXPORTED` for the SystemUI config receiver on API 33+ so ADB/root config broadcasts continue to work.
+- Keep explicit `RECEIVER_EXPORTED` for BOOT_COMPLETED and `RECEIVER_NOT_EXPORTED` for local screen-state receiver on API 33+.
+- No changes to Quick Settings tile behavior, SystemUI visual hooks, Power handling, or runtime feature behavior.
+
+## v0.4.8 — Quick Settings master toggle
+
+- Added a native Android Quick Settings tile named **Transparent Lock**.
+- Tile ON/OFF uses the same `transparent_lock_enabled_v1` master setting as the Control App and ADB helper.
+- Tile state is refreshed when Quick Settings starts listening and when the master setting changes while the panel is open.
+- Master ON now marks the current boot before enabling, and refuses to enable before Android boot completion.
+- The per-boot opt-in rule remains: master toggle returns to OFF after reboot.
+- Existing ADB helper and its documentation are included in the source project.
+- No SystemUI decoration, PowerManager, or media keep-alive hooks were changed for this release.
+
 # Changelog
-
-## v0.4.8 — ADB master-toggle control
-
-- Added `adb/transparentlock.sh` with `on`, `off`, and `status` commands for controlling the existing master switch without opening the Control App.
-- The ON command waits for `sys.boot_completed=1`, writes the current `boot_count` to `transparent_lock_last_boot_count_v1`, then sets `transparent_lock_enabled_v1=1` and sends the existing targeted SystemUI config-change broadcast. This preserves the per-boot opt-in rule while making an explicit ADB ON request effective immediately.
-- The OFF command sets `transparent_lock_enabled_v1=0` and sends the same config-change broadcast.
-- The status command reports the stored value and effective runtime state, accounting for boot completion and the per-boot marker.
-- Added direct ADB command examples and troubleshooting notes to `docs/ADB_CONTROL.md` and the README.
-- No SystemUI hooks, Power behavior, media keep-alive, visual handling, or Control App behavior changed from v0.4.7.
-- Package remains `uwu.chitoge.systemuimods`; versionCode 14.
 
 ## v0.4.7 — targeted date and top status-bar drawing fix
 
